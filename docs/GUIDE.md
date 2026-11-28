@@ -47,6 +47,18 @@ The same seven tool groups are in the viewport header's **NURBS Proto** menu (Ob
 
 Face or Edge mode with nothing picked yet offers the face or edge tools (they ask for the pick). A mixed selection gets the columns of each part (at most four, each tool once). It is a Blender menu: **type** to search it and its All Tools submenus (Enter runs the first hit), and it opens with the tool you used last under the mouse, so **F** and a click runs it again. The tools run exactly as from the panel (Alt+click picks by hand; F9 adjusts). The table of what each selection gets is `SUGGEST` in `toolpopup.py`. To use another key: Preferences > Keymap, *Object Mode* > *Call Menu* (F).
 
+### The NURBS pie (Shift+F)
+
+**Shift+F** in Object Mode opens a pie of eight slots that never move, so the hand learns them: curves on the left, surfaces on the top and right, shortcuts at the bottom.
+
+| | | |
+|---|---|---|
+| **Curve Edit** (up left) | **Surface Edit** (up) | **Solids** (up right) |
+| **Create Curves** (left) | | **Create Surfaces** (right) |
+| **Repeat** (down left) | **For the Selection** (down) | **Convert, Scan** (down right) |
+
+Hold Shift+F, flick toward a slot and let go: the slot's tools open as columns at the mouse, one column per section (Surface Edit: Shape, Trim and Split, Join; Solids: the booleans and face tools, Fillets; Convert, Scan: Convert, Scan, Texture, and Check with Continuity Check and Dynamic Section). A tap leaves the pie open for a click. Typing in a slot's menu searches it (Enter runs the first hit). Tools that don't fit the selection are dimmed and still run, as in the panel. **Repeat** names and runs the last NURBS tool again with its last settings, as its panel button would; **For the Selection** opens the F menu. Every tool of the panels is in exactly one slot. The slots are `SLOTS` in `toolpie.py`; another key: Preferences > Keymap, *Object Mode* > *Call Pie Menu* (Shift+F).
+
 ### Key hints (every interactive tool)
 
 While a tool runs (the sketch tools, any tool that asks you to pick, Trim, Trim Curves, Continuity Check), its hints are split three ways so they fit a laptop screen:
