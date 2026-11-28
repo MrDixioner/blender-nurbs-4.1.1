@@ -48,17 +48,15 @@ def classify(sides, tol):
 
 def _nearest_t(side, x):
     """Parameter (side.t) of the point on the sampled side nearest to x (linear in the segment)."""
-    P, t = side.P, side.t
-    best = (np.inf, 0.0)
-    for i in range(len(P) - 1):
-        a, b = P[i], P[i + 1]
-        ab = b - a
-        L = float(ab @ ab)
-        s = 0.0 if L < 1e-30 else min(1.0, max(0.0, float((x - a) @ ab) / L))
-        d = float(np.linalg.norm(a + s * ab - x))
-        if d < best[0]:
-            best = (d, t[i] + s * (t[i + 1] - t[i]))
-    return best[1], best[0]
+    P, t = np.asarray(side.P, float), np.asarray(side.t, float)
+    a, ab = P[:-1], P[1:] - P[:-1]                     # every segment at once
+    L = np.sum(ab * ab, axis=1)
+    big = L >= 1e-30
+    s = np.zeros(len(L))
+    s[big] = np.clip(np.sum((x - a[big]) * ab[big], axis=1) / L[big], 0.0, 1.0)
+    d = np.linalg.norm(a + s[:, None] * ab - x, axis=1)
+    i = int(np.argmin(d))                              # the first nearest, as the loop took it
+    return float(t[i] + s[i] * (t[i + 1] - t[i])), float(d[i])
 
 
 def _at(side, t):
