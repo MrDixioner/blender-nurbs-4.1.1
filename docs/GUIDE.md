@@ -28,6 +28,25 @@ Tools that don't fit the selection are dimmed: select a curve and the tools that
 
 The same seven tool groups are in the viewport header's **NURBS Proto** menu (Object Mode), so every tool is reachable without the sidebar and **F3** finds each one by name. **Add** (Shift+A) has **NURBS Curves** and **NURBS Surfaces**, the two Create groups. STEP import and export are under File > Import / Export. One table in `toolgroups.py` drives the panels and the menus, so they always list the same tools.
 
+### Tools for the selection (F)
+
+**F** in Object Mode, with the mouse over the 3D view, opens a menu at the mouse with the tools that fit what is selected, in a few columns side by side, and an **All Tools** column that opens each of the seven groups. It is also at the top of the **NURBS Proto** header menu (*For the Selection*). What it offers:
+
+| Selection | Columns |
+|---|---|
+| Nothing | Draw Curves, Draw Surfaces (with the primitives) |
+| One curve | Surfaces (Extrude, Revolve, Pipe, Planar, Flange, Sweep), Curve (Offset, Rebuild, Extend, Align, Pattern, Mirror) |
+| Two or more curves (counted by splines) | Surfaces (Loft, Loft Rails, Network, Sweep, Rail Revolve, Boundary, Patch, Planar, Extrude), Curves (Blend, Fillet, Trim, Split, Join, Offset, Rebuild) |
+| Curves and a NURBS body | Curves on Surfaces (Trim, Split, Project, Offset on Surface, Emboss, Flow) first |
+| An open surface | Surface (Edit CVs, Rebuild, Extend, Offset, Thicken, Untrim, Detach at Isoparm, Flip Normal), From the Surface (Edge Fillet, Iso Curve, Duplicate Edge, Continuity Check, Dynamic Section, Pattern, Mirror, Unroll) |
+| A solid | Solid (Edge Fillet, Shell, Push / Pull, Edit CVs, Remove Fillets, Remove Redundant Edges, Boundary Fill), Copy and Shape (Pattern, Mirror, Twist, Bend, Taper, BREP to Mesh) |
+| Two or more bodies | Between Bodies (Union, Difference, Intersection, Join, Surface Fillet, Match, Align, Merge Patches, Intersect, Tween) first |
+| Faces picked (Face mode) | Faces (Push / Pull, Move, Rotate, Replace Face, Extrude, Shell), Edit Faces (Remove Faces, Unjoin, Remove Fillets, Edit CVs, Face Material) |
+| Edges picked (Edge mode) | Edges (Edge Fillet, Extend, Blend, Remove Edges, Duplicate Edge, Offset on Surface, Continuity Check), Surfaces from Edges (Loft, Planar, Boundary, Patch, Dome, Extrude, Flange, Pipe) |
+| A mesh / SubD / Blender surface | Mesh to BREP, Cage from Scan, Drape Patch, Plywood / SubD to BREP, Fit Cage to Scan / Convert Blender Surface |
+
+Face or Edge mode with nothing picked yet offers the face or edge tools (they ask for the pick). A mixed selection gets the columns of each part (at most four, each tool once). It is a Blender menu: **type** to search it and its All Tools submenus (Enter runs the first hit), and it opens with the tool you used last under the mouse, so **F** and a click runs it again. The tools run exactly as from the panel (Alt+click picks by hand; F9 adjusts). The table of what each selection gets is `SUGGEST` in `toolpopup.py`. To use another key: Preferences > Keymap, *Object Mode* > *Call Menu* (F).
+
 ### Key hints (every interactive tool)
 
 While a tool runs (the sketch tools, any tool that asks you to pick, Trim, Trim Curves, Continuity Check), its hints are split three ways so they fit a laptop screen:
