@@ -30,6 +30,9 @@ from .pushpull import _FacePicking, _face_index, _faces_json, _local_normal, fac
 from .valuedrag import ValueDrag, ruled_preview
 
 EDGE_SAMPLES = 16               # points along a curved edge in the preview
+TANGENT_DEG = 1.0               # faces meeting closer than this are tangent (a fillet's run-out)
+_TAN_SIN2 = float(np.sin(np.radians(TANGENT_DEG)) ** 2)
+_TAN_COS = float(np.cos(np.radians(TANGENT_DEG)))
 
 
 def _segments(polys):
@@ -85,11 +88,15 @@ def wall_edges(o, removed):
 
     corners = {}
 
-    def corner(v):
+    def corner(v, crease=False):
         """The move of vertex v per unit thickness: D.n = 1 for each kept face
         round it, D.n = 0 for each removed one (the rim stays in that face);
-        least squares, the shortest D when the faces leave it free."""
-        key = tuple(np.round(np.array(v.point(), float), 9))
+        least squares, the shortest D when the faces leave it free. Where a
+        removed face is tangent to a kept one the two disagree: the end of a
+        tangent rim (cut square to the kept face) drops the removed face, the
+        end of a creased rim (in the removed face's plane) drops the kept one
+        -- the corner where the two rims meet has both points."""
+        key = (tuple(np.round(np.array(v.point(), float), 9)), crease)
         if key in corners:
             return corners[key]
         q = np.array(v.point(), float)
@@ -102,10 +109,14 @@ def wall_edges(o, removed):
                 n = np.array(_local_normal(faces[k], q)) @ L.T
                 n /= np.linalg.norm(n) or 1.0
                 want = 0.0 if k in rem else 1.0
-                if any(abs(float(n @ r)) > 1.0 - 1e-6 and w == want for r, w in zip(rows, rhs)):
-                    continue                     # the same plane again (or the same face from another edge)
+                if any(abs(float(n @ r)) > _TAN_COS and w == want for r, w in zip(rows, rhs)):
+                    continue                     # the same plane again (the same face from another edge, a tangent neighbour)
                 rows.append(n)
                 rhs.append(want)
+        drop = (lambda w: w > 0) if crease else (lambda w: w == 0)
+        keep = [j for j, (r, w) in enumerate(zip(rows, rhs))
+                if not drop(w) or not any(w2 != w and abs(float(r @ r2)) > _TAN_COS for r2, w2 in zip(rows, rhs))]
+        rows, rhs = [rows[j] for j in keep], [rhs[j] for j in keep]
         Dv = None
         if rows and any(w > 0 for w in rhs):
             Dv = np.linalg.lstsq(np.array(rows), np.array(rhs), rcond=1e-6)[0]
@@ -136,15 +147,18 @@ def wall_edges(o, removed):
         if rim:
             n, m = (Na, Nc) if a in rem else (Nc, Na)      # n: the removed face, m: the kept one
             U = m - np.sum(m * n, axis=1)[:, None] * n
-            uu = np.sum(U * U, axis=1)
-            D = np.where(uu[:, None] > 1e-6, U / np.maximum(uu, 1e-300)[:, None], m)
+            uu = np.sum(U * U, axis=1)                     # sin^2 of the angle between the faces
+            # |U/uu| = 1/sin: near tangent the slide runs off to hundreds of
+            # thicknesses -- there the wall ends square to the kept face
+            D = np.where(uu[:, None] > _TAN_SIN2, U / np.maximum(uu, 1e-300)[:, None], m)
+            crease = bool(np.all(uu > _TAN_SIN2))
         else:
             den = 1.0 + np.sum(Na * Nc, axis=1)
             D = np.where(den[:, None] > 1e-3, (Na + Nc) / np.maximum(den, 1e-300)[:, None], Na)
         # the ends: where every face round the vertex says (a box corner meets its third face)
         for k in (0, len(P) - 1):
             v = min(e.vertices(), key=lambda x: float(np.linalg.norm(np.array(x.point(), float) - P[k])))
-            Dv = corner(v)
+            Dv = corner(v, rim and crease)
             if Dv is not None:
                 D[k] = Dv
         out.append((Pw, D, rim))

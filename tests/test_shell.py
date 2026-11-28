@@ -203,6 +203,34 @@ for hist in (True, False):
     check(f"[{tag}] wall thicker than the part: refused, body kept", r == {'CANCELLED'}
           and B[store.PROP_BREP] == text and not features.stack(B), str(r))
 
+    # a box with its front top edge filleted, the top taken away: the kernel's
+    # shell can't open a face tangent to a kept one -- our own walls (worker
+    # _shell_open_tangent): the fillet's wall ends square at the rim, the
+    # other walls run up to the top's plane as the kernel's would
+    clear()
+    bpy.ops.nproto.add_primitive(kind='BOX', width=4.0, depth=3.0, height=2.0)
+    B = ctx.active_object
+    es = store.get_brep(B).edges()
+    mid = lambda e: np.array(e.point_at(0.5 * sum(e.parameter_range())), float)
+    ei = min(range(len(es)), key=lambda k: np.linalg.norm(mid(es[k]) - np.array((0.0, -1.5, 1.0))))
+    bpy.ops.nproto.edge_fillet(inputs=json.dumps([[B.name, f"E{ei}"]]), shape="CIRCULAR", radius=0.5)
+    B = ctx.active_object
+    before = B[store.PROP_BREP]
+    top = [i for i in range(nfaces(B)) if face_frame(B, i)[3] and face_frame(B, i)[1][2] > 0.999]
+    r = run(bpy.ops.nproto.shell, faces=faces((B, (0.0, 0.25, 1.0))), thickness=0.1)
+    want = 4 * (6 - 0.25 + math.pi / 16) - 3.8 * (2.8 * 1.9 - 0.2 + 0.04 * math.pi)
+    check(f"[{tag}] filleted box: top open (a tangent rim), walls 0.1 inside", r == {'FINISHED'} and solid(B)
+          and abs(vol(B) - want) < 1e-5 and len(top) == 1, f"vol {vol(B):.6f} want {want:.6f} faces {nfaces(B)}")
+    if r == {'FINISHED'}:
+        d = preview_on_result(B, top, before, 0.1)
+        check(f"[{tag}] filleted box: the preview's inner edges and corners lie on the result", d < 1e-6, f"{d:.2e}")
+    store.set_geometry_text(B, before, ctx, keep_untrimmed=False)
+    if hist:
+        features.clear_history(B)
+    r = run(bpy.ops.nproto.shell, faces=faces((B, (0.0, 0.25, 1.0))), thickness=0.1, side="OUTSIDE")
+    check(f"[{tag}] filleted box, walls outside: refused (a square rim beside the tangent one), body kept",
+          r == {'CANCELLED'} and B[store.PROP_BREP] == before, str(r))
+
     # an open sheet is refused
     clear()
     R = poly("S", [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)])
@@ -210,6 +238,62 @@ for hist in (True, False):
     S = ctx.active_object
     r = run(bpy.ops.nproto.shell, faces=faces((S, (0.5, 0.5, 0))), thickness=0.1)
     check(f"[{tag}] an open sheet is refused", r == {'CANCELLED'}, str(r))
+
+# a removed face nearly tangent to a kept one (a fillet's run-out, here a
+# 0.5 deg crease): the rim's slide in the removed face is 1/sin(angle) --
+# 115 thicknesses -- so the preview drew walls metres long. Near tangent the
+# wall ends square to the kept face instead.
+clear()
+k = 2.0 * math.tan(math.radians(0.25))         # each half 0.25 deg off: 0.5 deg between them
+B = extruded([(0, 0, 0), (4, 0, 0), (4, 1, 0), (2, 1 + k, 0), (0, 1, 0)], 1, "Crease")
+gone = min(range(nfaces(B)), key=lambda i: np.linalg.norm(face_frame(B, i)[1] - np.array((3, 1 + k / 2, 0.5))))
+kept = min(range(nfaces(B)), key=lambda i: np.linalg.norm(face_frame(B, i)[1] - np.array((1, 1 + k / 2, 0.5))))
+walls = shell.wall_edges(B, [gone])
+worst = max(float(np.linalg.norm(D, axis=1).max()) for P, D, rim in walls)
+crease = [(P, D) for P, D, rim in walls if rim and np.allclose(P[:, :2], (2, 1 + k), atol=1e-9)]
+m = np.array(shell.normals_at(B, kept, [face_frame(B, kept)[1]])[0], float)
+along = all(np.allclose(D[:, :2], m[:2], atol=1e-6) for P, D in crease)   # z: the caps at its corners
+check("near-tangent rim: the preview's moves stay within a box corner's (sqrt 3)",
+      worst < math.sqrt(3) + 1e-6 and len(crease) == 1, f"|D| max {worst:.3f} crease rims {len(crease)}")
+check("near-tangent rim: the wall ends along the kept face's normal (in the cap planes)", along,
+      str([np.round(D, 4).tolist() for P, D in crease]))
+
+# the user's "shell bug.blend": a box with a setback corner blend where three
+# fillets meet, the left and bottom faces (sharing an edge) taken away. The
+# kernel's offset of the corner blend folds near its edges (slivers, up to the
+# wall off; at some thicknesses a speck of a face plugs a hole in it) -- the
+# worker rebuilds it on the exact offset. With extended offsets the kernel
+# fails at scattered thicknesses (0.014 here): retried without, where the
+# offsets meet anyway.
+import gzip
+clear()
+ctx.scene.nproto_settings.construction_history = True
+with gzip.open(os.path.join(ROOT, "tests", "data", "shell_corner_blend.sm.gz"), "rt") as f:
+    corner_text = f.read()
+corner_src = store.brep_from_text(corner_text)
+blend = min(corner_src.faces(), key=lambda F: F.closest_point((0.1636, -0.0938, 0.1389))[1])
+open_pts = [(-0.01255, -0.11753, 0.07812), (0.08735, -0.11753, 0.0)]       # the left and the bottom face
+for t in (0.01200786, 0.011, 0.014):
+    clear()
+    C = store.new_object_text(ctx, "Corner", corner_text)
+    select(C)
+    r = run(bpy.ops.nproto.shell, faces=faces(*[(C, p) for p in open_pts]), thickness=t)
+    off = 0.0
+    if r == {'FINISHED'}:
+        for X in store.get_brep(C).faces():
+            xs = X.surface()
+            if xs.is_planar() or abs(blend.closest_point(tuple(X.interior_point()))[1] - t) > 1e-4 \
+                    or any(abs(F.closest_point(tuple(X.interior_point()))[1] - t) < 1e-6
+                           for F in corner_src.faces() if F != blend):
+                continue
+            (a0, a1), (b0, b1) = xs.u_domain(), xs.v_domain()
+            for u in np.linspace(a0, a1, 81):
+                for v in np.linspace(b0, b1, 81):
+                    if X.classify_uv(u, v) != "outside":
+                        off = max(off, abs(blend.closest_point(tuple(xs.evaluate(u, v)))[1] - t))
+    check(f"corner blend, left + bottom open, walls {t:g}: shelled, the inner corner on the exact offset",
+          r == {'FINISHED'} and solid(C) and nfaces(C) == 18 and 0.0 < off < 1e-6,
+          f"{r} faces {nfaces(C)} corner off {off:.1e}")
 
 print("ALL OK" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

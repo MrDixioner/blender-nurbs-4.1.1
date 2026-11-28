@@ -127,6 +127,16 @@ def pull_toward_viewer(W, bias):
     return W + np.asarray(vdir, np.float64) * max(amount, px)
 
 
+def _pos(coords):
+    """Vertex positions for batch_for_shader: a numpy array as contiguous
+    float32. Blender reads a float64 array's bytes as float32, so its
+    triangles land anywhere (Shell's picked faces became planes across the
+    view); lists are converted by Blender itself."""
+    if isinstance(coords, np.ndarray):
+        return np.ascontiguousarray(coords, np.float32).reshape(-1, coords.shape[-1] if coords.ndim > 1 else 3)
+    return coords
+
+
 def _draw_lines(coords, color, width):
     if coords is None or len(coords) == 0:
         return
@@ -135,7 +145,7 @@ def _draw_lines(coords, color, width):
     sh.uniform_float("viewportSize", (region.width, region.height))
     sh.uniform_float("lineWidth", width)
     sh.uniform_float("color", color)
-    batch_for_shader(sh, 'LINES', {"pos": coords}).draw(sh)
+    batch_for_shader(sh, 'LINES', {"pos": _pos(coords)}).draw(sh)
 
 
 def _draw_tris(coords, color):
@@ -143,7 +153,7 @@ def _draw_tris(coords, color):
         return
     sh = gpu.shader.from_builtin('UNIFORM_COLOR')
     sh.uniform_float("color", color)
-    batch_for_shader(sh, 'TRIS', {"pos": coords}).draw(sh)
+    batch_for_shader(sh, 'TRIS', {"pos": _pos(coords)}).draw(sh)
 
 
 def _dashes(pl, n=24):
@@ -185,7 +195,7 @@ def _draw_points(coords, color, size):
     sh = gpu.shader.from_builtin('POINT_UNIFORM_COLOR')
     gpu.state.point_size_set(size)
     sh.uniform_float("color", color)
-    batch_for_shader(sh, 'POINTS', {"pos": coords}).draw(sh)
+    batch_for_shader(sh, 'POINTS', {"pos": _pos(coords)}).draw(sh)
 
 
 _topo_cache = {}   # session_uid -> (rev, data)

@@ -93,6 +93,19 @@ def gui():
         with ctx.temp_override(window=win, screen=win.screen):
             bpy.ops.screen.screenshot(filepath=os.path.join(shots, name + ".png"))
 
+    def red_at(name, P):
+        """(how much redder than green the screenshot is at world point P,
+        the share of the view's pixels in strong red): a picked face's fill is
+        drawn see-through red on the face -- a float64 batch once drew it as
+        planes across the whole view, or nowhere."""
+        im = bpy.data.images.load(os.path.join(shots, name + ".png"))
+        px = np.array(im.pixels[:]).reshape(im.size[1], im.size[0], 4)
+        bpy.data.images.remove(im)
+        x, y = wpx(P)
+        q = px[y - 2:y + 3, x - 2:x + 3, :3].reshape(-1, 3).mean(axis=0)
+        sub = px[region.y:region.y + region.height, region.x:region.x + region.width]
+        return float(q[0] - q[1]), float(((sub[..., 0] > 0.7) & (sub[..., 1] < 0.35) & (sub[..., 2] < 0.35)).mean())
+
     modal = lambda: [op.bl_idname for op in win.modal_operators]
     running = lambda: "NPROTO_OT_shell" in modal()
     vol = lambda o: abs(store.get_brep(o).volume(1e-6))
@@ -190,6 +203,9 @@ def gui():
         area.tag_redraw()
         yield 0.4
         shot("2_thickness_preview")
+        tint, red = red_at("2_thickness_preview", (hi[0], c[1] + 0.25, c[2] + 0.25))
+        check("the picked face is lit red, and only it (no planes across the view)", tint > 0.1 and red < 0.02,
+              f"red - green on the face {tint:.3f}, strong red share {red:.3f}")
         pv = draw.pick_overlay.get("preview") or {}
         check("preview draws the inner edges", len(pv.get("lines", [])) > 10, len(pv.get("lines", [])))
         key('RET')
