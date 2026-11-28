@@ -16,7 +16,7 @@ import bpy
 from bpy.app.handlers import persistent
 
 from . import (anamesh, blendedit, brep_mesh, contlabels, cvnudge, cvs, curvejoin, curveoffset, diagnostics, draw,
-               drawtools, extend, facetex, feature_ui, flow, pattern, features, hints, history, isocombs, isodetach, loft_rails, loftslide, merge, ops, patch, refit,
+               drawtools, extend, facetex, feature_ui, flow, pattern, features, hints, history, isocombs, isodetach, loft_rails, loftslide, merge, ops, patch, refit, repick,
                scanfit, scanpatch, sections, snapframes, snapping, square, steps, store, subd_brep, subsel, surfoffset, flange, network, railrevolve, measure, sweeps,
                symmetry, unroll, workplanes)
 
@@ -58,6 +58,7 @@ def flush():
         d.update(copy.deepcopy(d0))
     for c in _emptied():
         c.clear()
+    repick.flush_file()                 # no re-pick running; a stand-in saved with the file goes
     merge.WANT_DEVMAP[0] = False
     drawtools.LAST_INFO["text"] = ""
     HUD = hints.HUD                     # the tool's key hints (folded or not stays the user's choice)

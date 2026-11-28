@@ -255,6 +255,65 @@ def store_rims(obj, mids_local, info, Mi=None, text=None):
         del obj[PROP_RIMS]
 
 
+# How the steps' stored picks matched in the last rebuild (worker _pick_stat): a pick far from
+# what it took, or hardly nearer to it than to another face / edge, may have jumped -- the step
+# is marked in the History panel, Re-pick (repick.py) sets it right.
+PROP_DOUBT = "nproto_pick_doubt"     # JSON {step index: [[nearest, next] / size, ...]}, doubtful steps only
+STEP_AT = [None]                     # the stack step being applied (features._rebuild_inner)
+PICK_STATS = {}                      # step index -> its picks' [nearest, next] noted meanwhile
+
+
+def note_picks(info):
+    if STEP_AT[0] is not None and info and info.get("pick_far"):
+        PICK_STATS[STEP_AT[0]] = info["pick_far"]
+
+
+def doubtful(stats):
+    """Did any pick land far from what it took (5 % of the body), or off it (0.2 %)
+    and hardly nearer to it than to the next one (a third)?"""
+    return any(d1 > 0.05 or (d1 > 2e-3 and d2 < 3.0 * d1) for d1, d2 in stats or [])
+
+
+def doubtful_steps(obj):
+    """{step index: stats} of obj's steps whose picks may have jumped."""
+    try:
+        return {int(k): v for k, v in json.loads(obj.get(PROP_DOUBT, "{}")).items()}
+    except (ValueError, TypeError, AttributeError):
+        return {}
+
+
+def keep_doubts(obj):
+    """After a rebuild: mark the steps whose picks matched doubtfully (PICK_STATS)."""
+    d = {str(k): v for k, v in PICK_STATS.items() if doubtful(v)}
+    if d:
+        obj[PROP_DOUBT] = json.dumps(d)
+    elif PROP_DOUBT in obj:
+        del obj[PROP_DOUBT]
+
+
+def move_rims(obj, old_mids, pt):
+    """The kept fillet faces moved with the steps' edges (features.move_step_points):
+    re-keyed by the moved edges, their face points moved by pt."""
+    try:
+        d = json.loads(obj.get(PROP_RIMS, "{}"))
+    except ValueError:
+        return
+    if not d:
+        return
+    out = {}
+    for mids in old_mids:
+        entry = d.get(_mids_key(mids))
+        if entry is None:
+            continue
+        if entry.get("faces"):
+            entry["faces"] = [pt(q) for q in entry["faces"]]
+        out[_mids_key([pt(m) for m in mids])] = entry
+    if out:
+        obj[PROP_RIMS] = json.dumps(out)
+    elif PROP_RIMS in obj:
+        del obj[PROP_RIMS]
+
+
 def rims_of(obj, mids_local):
     """{"rings": [...], "only": bool, "faces": [points]} for the fillet step
     on these edges (keys present when they apply), or None."""
@@ -404,6 +463,7 @@ def apply_edge_fillet(obj, text, inputs, p):
     elif "nproto_class_a" in obj:
         del obj["nproto_class_a"]
     store_rims(obj, p["mids_local"], info, M.inverted(), breps["result"])
+    note_picks(info)
     return breps["result"]
 
 
@@ -548,8 +608,9 @@ def apply_push_pull(obj, text, inputs, p):
     pts = [list(M @ Vector(q)) for q in p["faces_local"]]
     N = M.to_3x3().inverted().transposed()
     nrm = [list((N @ Vector(n)).normalized()) for n in p["normals_local"]] if p.get("normals_local") else None
-    _, breps = jobs.run("push_pull", {"target": (text, jobs.xform(obj))}, ["result"], face_pts=pts,
+    info, breps = jobs.run("push_pull", {"target": (text, jobs.xform(obj))}, ["result"], face_pts=pts,
                         face_normals=nrm, face_flat=p.get("flat"), distance=float(p["distance"]), into="target")
+    note_picks(info)
     return breps["result"]
 
 
@@ -560,11 +621,12 @@ def apply_rotate_face(obj, text, inputs, p):
     pts = [list(M @ Vector(q)) for q in p["faces_local"]]
     N = M.to_3x3().inverted().transposed()
     nrm = [list((N @ Vector(n)).normalized()) for n in p["normals_local"]] if p.get("normals_local") else None
-    _, breps = jobs.run("rotate_face", {"target": (text, jobs.xform(obj))}, ["result"], face_pts=pts,
+    info, breps = jobs.run("rotate_face", {"target": (text, jobs.xform(obj))}, ["result"], face_pts=pts,
                         face_normals=nrm, face_flat=p.get("flat"),
                         axis_point=list(M @ Vector(p["axis_point_local"])),
                         axis_dir=list((M.to_3x3() @ Vector(p["axis_dir_local"])).normalized()),
                         hinge_on_face=p.get("hinge_on_face"), angle=float(p["angle"]), into="target")
+    note_picks(info)
     return breps["result"]
 
 
@@ -618,8 +680,9 @@ def apply_replace_face(obj, text, inputs, p):
     pts = [list(M @ Vector(q)) for q in p["faces_local"]]
     N = M.to_3x3().inverted().transposed()
     nrm = [list((N @ Vector(n)).normalized()) for n in p["normals_local"]] if p.get("normals_local") else None
-    _, breps = jobs.run("replace_face", {"target": (text, jobs.xform(obj)), "surface": inputs[0][0]}, ["result"],
+    info, breps = jobs.run("replace_face", {"target": (text, jobs.xform(obj)), "surface": inputs[0][0]}, ["result"],
                         face_pts=pts, face_normals=nrm, face_flat=p.get("flat"), into="target")
+    note_picks(info)
     return breps["result"]
 
 

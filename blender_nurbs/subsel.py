@@ -596,6 +596,11 @@ class NPROTO_OT_subsel_picker(bpy.types.Operator):
                 else:
                     apply_pick(bpy.context, None, h, event.shift)
             _redraw(context)
+            from . import repick
+            if repick.active():
+                # re-picking a history step: no undo steps meanwhile (Ctrl+Z after Apply goes back to before
+                # the re-pick) and no selecting of other things by a click beside the stand-in's edges
+                return {'RUNNING_MODAL'}
             if h is None:
                 # not on a NURBS face / edge: Blender's own click selects (a mesh
                 # body, a curve, a NURBS body away from its edges) or deselects

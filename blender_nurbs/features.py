@@ -2990,6 +2990,66 @@ def push_step(obj, op, inputs, params, base_text=None):
     mark_built(obj)
 
 
+# Step parameters that hold places in the object's local space (the faces / edges a step was
+# picked on, its axes): they must move with the B-rep when it moves in local space (Set Origin,
+# Apply Transform -- pivot.apply), or the step finds whatever lies at the old place.
+_STEP_POINTS = {"mids_local", "faces_local", "face_local", "point_local", "points_local", "pt_local",
+                "ref_local", "axis_point_local", "edges_local"}
+_STEP_VECTORS = {"axis_dir_local", "axis_x_local", "axis_y_local", "dir_local", "view_local"}
+_STEP_NORMALS = {"normals_local", "n_local"}      # read through the inverse transpose (steps.apply_push_pull)
+
+
+def move_step_points(obj, A):
+    """obj's B-rep moved by A (4x4, local space): move what its stack steps
+    stored in local space the same way. Points by A, directions by its 3x3,
+    normals by its inverse transpose (unit ones stay unit)."""
+    if PROP_STACK not in obj:
+        return
+    A = np.asarray(A, float)
+    R, t = A[:3, :3], A[:3, 3]
+    try:
+        Nm = np.linalg.inv(R).T
+    except np.linalg.LinAlgError:
+        return
+
+    def pt(q):
+        return [float(x) for x in R @ np.asarray(q, float) + t]
+
+    def vec(q, Mx):
+        q = np.asarray(q, float)
+        v = Mx @ q
+        n0, n1 = float(np.linalg.norm(q)), float(np.linalg.norm(v))
+        if abs(n0 - 1.0) < 1e-6 and n1 > 0.0:
+            v = v / n1
+        return [float(x) for x in v]
+
+    def each(val, f):      # one 3-vector, or a list of them
+        if isinstance(val, (list, tuple)) and len(val) == 3 and all(isinstance(x, (int, float)) for x in val):
+            return f(val)
+        if isinstance(val, (list, tuple)):
+            return [each(v, f) for v in val]
+        return val
+
+    raw = json.loads(obj[PROP_STACK])
+    old_mids = []
+    for e in raw:
+        p = e.get("params", {})
+        if "mids_local" in p:
+            old_mids.append(p["mids_local"])
+        for k, v in list(p.items()):
+            if k in _STEP_POINTS:
+                p[k] = each(v, pt)
+            elif k in _STEP_VECTORS or (k == "normal_local" and e["op"] != "face_cvs"):
+                p[k] = each(v, lambda q: vec(q, R))      # (Trim's normal_local is read as a vector)
+            elif k in _STEP_NORMALS or k == "normal_local":
+                p[k] = each(v, lambda q: vec(q, Nm))
+            elif k == "marks_local" and v:
+                p[k] = [[pt(mk[0])] + list(mk[1:]) for mk in v]
+    obj[PROP_STACK] = json.dumps(raw)
+    from . import steps as _steps
+    _steps.move_rims(obj, old_mids, pt)
+
+
 def remove_step(obj, index):
     entries = stack(obj)
     if 0 <= index < len(entries):
@@ -3453,13 +3513,17 @@ def _rebuild_inner(obj, context, h, entries, steps, turned):
         natural = bool(obj.get(PROP_BASE + "_natural", 0))
     text = base_text
     steps.REBUILD_BASE[0] = base_text
+    steps.PICK_STATS.clear()
     try:
-        for e in entries:
+        for k, e in enumerate(entries):
             if e["params"].get("_off"):   # muted in the history list
                 continue
+            steps.STEP_AT[0] = k
             text = steps.APPLY[e["op"]](obj, text, e["inputs"], e["params"])
     finally:
         steps.REBUILD_BASE[0] = None
+        steps.STEP_AT[0] = None
+    steps.keep_doubts(obj)                 # steps whose picks may have jumped (repick.py)
     store.set_geometry_text(obj, text, context, keep_untrimmed=False)
     active = [e for e in entries if not e["params"].get("_off")]
     # Flip Normal keeps a surface as it is (plain or trimmed): look past it
