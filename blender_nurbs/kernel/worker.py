@@ -2296,6 +2296,53 @@ def _face_prism(face, n, dist, eps, tol):
     return _capped(walls, tol)[0], walls
 
 
+def _face_box(face, n, dist, margin, eps, tol, per_edge=32):
+    """(box, walls, sides) for pushing a flat face in when its own prism fails:
+    the face's outline box in its plane (sampled edges) grown by margin on
+    every side, swept dist (< 0) along n from eps outside. Its walls stand off
+    the face's neighbours, so none lies on a curved one (a prism wall along a
+    fillet's arc lies on the fillet, and the boolean then keeps pieces of it).
+    sides: [(normal, point)] of its four walls, to check the cut took nothing
+    beside the face."""
+    np = _np()
+    n = np.asarray(n, float)
+    u = np.cross(n, (1.0, 0.0, 0.0) if abs(n[0]) < 0.9 else (0.0, 1.0, 0.0))
+    u /= np.linalg.norm(u)
+    v = np.cross(n, u)
+    o = np.array(face.interior_point(), float)
+    q = []
+    for e in _loop_edges(face, tol):
+        t0, t1 = e.parameter_range()
+        q += [np.array(e.point_at(t), float) - o for t in np.linspace(t0, t1, per_edge + 1)]
+    q = np.array(q)
+    a0, a1 = float((q @ u).min()) - margin, float((q @ u).max()) + margin
+    b0, b1 = float((q @ v).min()) - margin, float((q @ v).max()) + margin
+    start = eps if dist < 0 else -eps
+    c = [tuple(map(float, o + a * u + b * v + start * n)) for a, b in ((a0, b0), (a1, b0), (a1, b1), (a0, b1))]
+    walls = [ext.brep_from_surface(sm.create_extrude_surface(sm.create_line_segment(c[i], c[(i + 1) % 4]),
+                                                             tuple(float(x) for x in (dist - start) * n)))
+             for i in range(4)]
+    sides = [(-v, o + b0 * v), (u, o + a1 * u), (v, o + b1 * v), (-u, o + a0 * u)]
+    return _capped(walls, tol)[0], walls, sides
+
+
+def _cut_beside(b, sides, tol):
+    """Does b have a flat face lying on one of the box walls (the cut took
+    material beside the face)?"""
+    np = _np()
+    for f in b.faces():
+        try:
+            if not f.surface().is_planar():
+                continue
+            p = np.array(f.interior_point(), float)
+            m = _face_normal(f, p)
+            if any(abs(abs(float(m @ s)) - 1.0) < 1e-6 and abs(float((p - c) @ s)) <= 10 * tol for s, c in sides):
+                return True
+        except Exception:
+            pass
+    return False
+
+
 def _extruded_face(body, p, n, dist, tol):
     """(solid, kept) of body with the face at p replaced by the walls its loops
     sweep moving dist along n and the face moved there, stitched: Extrude Face,
@@ -3487,7 +3534,22 @@ def job_push_pull(job):
         except Exception as exc:
             if not flat:
                 raise RuntimeError(f"the offset face could not be joined to the body ({exc})")
-        if res is None and flat:
+        if res is None and flat and dist < 0:
+            # pushed in: a box a hair wider than the face, its walls off the
+            # neighbours; accepted when it took only the face's column
+            try:
+                tool, kept, sides = _face_box(F, n, dist, 1e-3 * size, eps, tol)
+                keep.append((tool, kept))
+                out = sm.boolean(body.copy(), tool.copy(), operation=op)
+                if (out is not None and out.face_count() and out.is_manifold_solid()
+                        and abs(_vol(out) - (V + change)) <= 1e-3 * abs(change) + 2e-4 * abs(V) + tol
+                        and not _cut_beside(out, sides, tol)):
+                    res = (out, "boolean")
+            except Exception:
+                pass
+        if res is None and flat and dist > 0:
+            # pulled out only: pushed in, the walls would run back along the
+            # neighbours, which still reach the old face (an overlapping solid)
             try:
                 out, kept = _extruded_face(body, p, n, dist, tol)
                 keep.append(kept)
@@ -3497,7 +3559,7 @@ def job_push_pull(job):
                 pass
         if res is None:
             raise RuntimeError("the face could not be moved (the boolean failed" +
-                               (" and the extruded face does not close into a solid)" if flat else ")"))
+                               (" and the extruded face does not close into a solid)" if flat and dist > 0 else ")"))
         body, how = res
         hows.append(how)
     volume = _volume(body, 1e-3)               # for the report
