@@ -239,5 +239,46 @@ pk = subsel.picks(B, "FACE")
 c = store.get_brep(B).faces()[pk[0]].interior_point() if pk else None
 check("the moved face stays picked", len(pk) == 1 and abs((c.z if hasattr(c, "z") else c[2]) - 2.5) < 1e-6, pk)
 
+# --- an end face pushed in past a fillet's run (user's "history bug extrude" file): the
+# prism's wall along the fillet's arc lies on the fillet, and with the right end's three
+# edges filleted 2" the boolean kept a piece of it; the Extrude-Face fallback then made
+# an overlapping 15-face solid with the right volume. Now a box a hair wider cuts it.
+hist_on(True)
+clear()
+X0, X1, Y0, Y1, H = -0.2158, 0.186, -0.1305, 0.1424, 0.1757
+B, _ = box(X0, Y0, X1, Y1, H)
+
+def edges_near(*pts):
+    es = store.get_brep(B).edges()
+    def mid(e):
+        t0, t1 = e.parameter_range()
+        return e.point_at(0.5 * (t0 + t1))
+    return [min(range(len(es)), key=lambda k: sum((a - b) ** 2 for a, b in zip(mid(es[k]), p))) for p in pts]
+
+def fillet(idxs, r):
+    return run(bpy.ops.nproto.edge_fillet, inputs=json.dumps([[B.name, f"E{k}"] for k in idxs]), radius=r)
+
+fillet(edges_near((0, Y0, H)), 0.0762)                          # the front top edge, 3"
+r2 = fillet(edges_near((X1, 0, H), (X1, Y0, 0.03), (X1, -0.095, 0.14)), 0.0508)   # the right end's edges, 2"
+v0 = vol(B)
+F = store.get_brep(B).faces()[min(range(store.get_brep(B).face_count()),
+                                  key=lambda k: store.get_brep(B).faces()[k].closest_point((X0, 0, 0.01))[1])]
+want = v0 - F.area(1e-6) * 0.2206
+r = run(bpy.ops.nproto.push_pull, faces=faces((B, (X0, 0.02, 0.01))), distance=-0.2206)
+b = store.get_brep(B)
+lo = min(v.point()[0] for v in b.vertices())
+check("end face pushed in past a fillet: no pieces left behind", r2 == {'FINISHED'} and r == {'FINISHED'}
+      and solid(B) and b.face_count() == 10 and abs(lo - (X0 + 0.2206)) < 1e-6 and abs(vol(B) - want) < 1e-6,
+      f"faces {b.face_count()} min x {lo:.5f} vol {vol(B):.6f} want {want:.6f}")
+st = features.stack(B)
+for rad in (0.0381, 0.0635):                                    # the second fillet edited: the push follows
+    st[1]["params"]["radius"] = rad
+    features._write_stack(B, st)
+    features.rebuild(B, ctx)
+    b = store.get_brep(B)
+    lo = min(v.point()[0] for v in b.vertices())
+    check(f"second fillet {rad / 0.0254:.1f}\": the push still cuts clean", solid(B) and b.face_count() == 10
+          and abs(lo - (X0 + 0.2206)) < 1e-6, f"faces {b.face_count()} min x {lo:.5f}")
+
 print("ALL OK" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)
