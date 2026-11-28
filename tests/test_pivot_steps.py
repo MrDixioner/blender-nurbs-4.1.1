@@ -111,5 +111,27 @@ nb, vb = shape("BLEND")
 check("first fillet made a Blend after Set Origin: the second fillet keeps its edges",
       nb == blend_ref[0] and abs(vb - blend_ref[1]) < 1e-6 * vb and on_input(1) < 0.01, (nb, vb, blend_ref, on_input(1)))
 
+# what a step made (its faces lit while it is open) moves with its stored points and keeps its key
+from mathutils import Vector
+bpy.ops.nproto.add_primitive(kind="BOX", width=0.2, depth=0.2, height=0.2)
+S = ctx.active_object
+bpy.ops.nproto.shell(faces=json.dumps([[S.name, [0.0, 0.0, 0.1]]]), thickness=0.01)
+e0 = features.stack(S)[0]
+made0 = steps.made_of(S, e0["op"], e0["params"])
+ctx.scene.cursor.location = S.matrix_world @ Vector((0.05, 0.0, 0.0))
+bpy.ops.object.select_all(action='DESELECT')
+S.select_set(True); ctx.view_layer.objects.active = S
+bpy.ops.object.origin_set(type='ORIGIN_CURSOR')
+e1 = features.stack(S)[0]
+made1 = steps.made_of(S, e1["op"], e1["params"])
+moved = bool(made0 and made1 and made0["faces"] and len(made1["faces"]) == len(made0["faces"]) and all(
+    np.allclose(np.array(a) - np.array(b), (-0.05, 0.0, 0.0), atol=1e-9) for a, b in zip(made1["faces"], made0["faces"])))
+features.rebuild(S, ctx, force=True)
+made2 = steps.made_of(S, e1["op"], e1["params"])
+check("set origin: a Shell step's lit faces moved with it (as a rebuild stores them)",
+      moved and made2 and len(made2["faces"]) == len(made1["faces"]) and all(
+          min(np.linalg.norm(np.array(a) - np.array(b)) for b in made1["faces"]) < 1e-6 for a in made2["faces"]),
+      (made0, made1, made2))
+
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

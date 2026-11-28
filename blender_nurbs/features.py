@@ -3030,8 +3030,11 @@ def move_step_points(obj, A):
             return [each(v, f) for v in val]
         return val
 
+    from . import steps as _steps
     raw = json.loads(obj[PROP_STACK])
     old_mids = []
+    names = [_steps.step_input_names(obj, k, len(e.get("refs") or [])) for k, e in enumerate(raw)]
+    old_made = [_steps._made_key(e["op"], e.get("params") or {}, nm) for e, nm in zip(raw, names)]
     for e in raw:
         p = e.get("params", {})
         if "mids_local" in p:
@@ -3046,8 +3049,9 @@ def move_step_points(obj, A):
             elif k == "marks_local" and v:
                 p[k] = [[pt(mk[0])] + list(mk[1:]) for mk in v]
     obj[PROP_STACK] = json.dumps(raw)
-    from . import steps as _steps
     _steps.move_rims(obj, old_mids, pt)
+    _steps.move_made(obj, [(k0, _steps._made_key(e["op"], e.get("params") or {}, nm))
+                           for k0, e, nm in zip(old_made, raw, names)], pt)
 
 
 def remove_step(obj, index):
