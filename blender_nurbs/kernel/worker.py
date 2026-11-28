@@ -3186,26 +3186,42 @@ def _face_sheet(body, p):
     return b
 
 
-def _find_face(body, p, want_n, was_flat, size):
+def _pick_stat(ds, size, rec):
+    """Note how a stored pick matched (rec: job["_pick_far"]): [nearest, next nearest]
+    distance over the body's size -- far, or hardly nearer than another, means the
+    pick may have jumped to another face / edge (repick.py shows it on the step)."""
+    if rec is None or not ds:
+        return
+    ds = sorted(float(d) for d in ds)
+    rec.append([ds[0] / size, (ds[1] if len(ds) > 1 else float("inf")) / size])
+
+
+def _find_face(body, p, want_n, was_flat, size, rec=None):
     """(face, point inside it) a job means by the point p: when it was flat and
     its normal is known, the nearest flat face facing the same way (a rebuild
     may have moved it); else the face at p, which must be there."""
     np = _np()
-    F = _face_at(body, p)
+    q = tuple(float(x) for x in p)
+    faces = body.faces()
+    dist = [f.closest_point(q)[1] for f in faces]
+    F = faces[int(np.argmin(dist))]
     if want_n is not None and was_flat:
         same = []
-        for f in body.faces():
+        for k, f in enumerate(faces):
             try:
                 if f.surface().is_planar() and float(
                         _face_normal(f, np.array(f.interior_point(), float)) @ np.asarray(want_n, float)) > 0.9999:
-                    same.append(f)
+                    same.append(k)
             except Exception:
                 pass
         if same:
-            F = min(same, key=lambda f: f.closest_point(tuple(float(x) for x in p))[1])
+            k = min(same, key=lambda k: dist[k])
+            _pick_stat([dist[j] for j in same], size, rec)
+            F = faces[k]
             return F, np.array(F.interior_point(), float)
-    elif F.closest_point(tuple(float(x) for x in p))[1] > 1e-3 * size:
+    elif min(dist) > 1e-3 * size:
         raise RuntimeError("a picked face is no longer on the body")
+    _pick_stat(dist, size, rec)
     return F, np.asarray(p, float)
 
 
@@ -3392,7 +3408,7 @@ def job_replace_face(job):
     flats = job.get("face_flat") or [True] * len(pts)
     keep, hows, lean = [], [], 0.0
     for p, want_n, was_flat in zip(pts, normals, flats):
-        F, p = _find_face(body, p, want_n, was_flat, size)
+        F, p = _find_face(body, p, want_n, was_flat, size, job.setdefault("_pick_far", []))
         body, how, face_lean, kept = _replace_one(body, F, p, sheet, size, tol, eps)
         keep += kept
         hows.append(how)
@@ -3434,7 +3450,7 @@ def job_push_pull(job):
     flats = job.get("face_flat") or [True] * len(pts)
     op = sm.BooleanOp.UNION if dist > 0 else sm.BooleanOp.DIFFERENCE
     for p, want_n, was_flat in zip(pts, normals, flats):
-        F, p = _find_face(body, p, want_n, was_flat, size)
+        F, p = _find_face(body, p, want_n, was_flat, size, job.setdefault("_pick_far", []))
         flat = bool(F.surface().is_planar())
         try:
             face_lean = _lean(body, F)
@@ -3686,7 +3702,7 @@ def job_rotate_face(job):
     on_face = job.get("hinge_on_face") or [False] * len(pts)
     keep, hows, lean, V0 = [], [], 0.0, _vol(body)
     for p, want_n, was_flat, own in zip(pts, normals, flats, on_face):
-        F, p = _find_face(body, p, want_n, was_flat, size)
+        F, p = _find_face(body, p, want_n, was_flat, size, job.setdefault("_pick_far", []))
         Of = _own_hinge(F, O, z, size) if own else O     # hinged on its own edge: that edge, where it is now
         G = _rotated_surface(F.surface(), Of, R)
         moved = max((float(np.linalg.norm((R - np.eye(3)) @ (np.array(v.point(), float) - Of)))
@@ -7039,10 +7055,30 @@ def _edge_fillet_job(job):
     tol = (0.08 if job.get("loose") else 1e-3) * (float(np.linalg.norm(hi - lo)) or 1.0)
     shared_idx = [i for i, e in enumerate(edges) if len(e.faces()) == 2]
     picked = []
+    size = float(np.linalg.norm(hi - lo)) or 1.0
+    polys = {}
+
+    def off_curve(k, q):           # how far q lies from edge k itself (not from its middle)
+        if k not in polys:
+            polys[k] = np.array(_edge_poly(edges[k], 33), float).reshape(-1, 3)
+        P = polys[k]
+        if len(P) < 2:
+            return float(np.linalg.norm(mids[k] - q))
+        a, ab = P[:-1], P[1:] - P[:-1]
+        t = np.clip(((q - a) * ab).sum(axis=1) / np.maximum((ab * ab).sum(axis=1), 1e-300), 0.0, 1.0)
+        return float(np.linalg.norm(a + t[:, None] * ab - q, axis=1).min())
+
     for m in job["edge_mids"]:
         d = np.linalg.norm(mids - np.array(m), axis=1)
         if job.get("loose") and shared_idx:   # history rebuild: nearest edge that CAN be filleted
             i = min(shared_idx, key=lambda k: d[k])
+            # how it matched: off the edge it took, and off the nearest other edge (by their curves:
+            # an earlier step that only lengthens the edge moves its middle, not the edge)
+            q = np.array(m, float)
+            near = sorted(shared_idx, key=lambda k: d[k])[:8]
+            others = [off_curve(k, q) for k in near if k != i]
+            rec = job.setdefault("_pick_far", [])
+            rec.append([off_curve(i, q) / size, (min(others) if others else float("inf")) / size])
         else:
             i = int(np.argmin(d))
         if d[i] > tol and not job.get("loose"):
@@ -8259,7 +8295,10 @@ def _run(path):
     with open(path) as f:
         job = json.load(f)
     try:
-        return {"ok": True, "result": JOBS[job["op"]](job)}
+        res = JOBS[job["op"]](job)
+        if isinstance(res, dict) and job.get("_pick_far"):
+            res["pick_far"] = job["_pick_far"]          # how the stored picks matched (_pick_stat)
+        return {"ok": True, "result": res}
     except Exception as exc:
         return {"ok": False, "error": str(exc), "trace": traceback.format_exc()}
 
