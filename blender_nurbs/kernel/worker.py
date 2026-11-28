@@ -7977,29 +7977,162 @@ def job_shell(job):
         raise RuntimeError("the thickness is 0")
     v0 = abs(_volume(body, 1e-4))
     c = _to_origin(body)
-    faces = []
+    pristine = body.copy()                       # the kernel's shell may leave its input changed
+    faces, pts = [], []
     for p in job.get("face_pts") or []:
-        F = _face_at(body, [float(a) - b for a, b in zip(p, c)])
+        q = [float(a) - b for a, b in zip(p, c)]
+        F = _face_at(body, q)
         if F not in faces:
             faces.append(F)
+            pts.append(q)
     if faces and len(faces) >= body.face_count():
         raise RuntimeError("every face of the body was picked: keep at least one")
     d = t if job.get("side") == "OUTSIDE" else -t
     why = ("the kernel could not shell this body (the wall may be thicker than an inside radius -- "
            "a fillet, a hole, a concave curve -- or than a narrow part of the body)")
+    r, how = None, "kernel"
     try:
         r = sm.shell_brep(body, d, extended_offset=True, self_intersection=True, create_solid=True,
                           faces_to_shell=faces)
     except Exception:
-        raise RuntimeError(why)
-    if r is None or not r.face_count() or not bool(r.is_manifold_solid()):
-        raise RuntimeError(why)
-    v = abs(_volume(r, 1e-4))
+        r = None
+    v = abs(_volume(r, 1e-4)) if r is not None and r.face_count() and bool(r.is_manifold_solid()) else 0.0
     if not v > 0.0 or (d < 0 and v >= v0 * (1.0 + 1e-6)):
+        r = None
+    if r is None and pts:
+        # the kernel's shell (and its Thicken) fails wherever an open face meets
+        # a kept one tangentially -- a box's top with a fillet along an edge
+        try:
+            r = _shell_open_tangent(pristine, [_face_at(pristine, q) for q in pts], d, size)
+        except _ShellRefused as exc:
+            raise RuntimeError(f"the kernel's shell can't open this: {exc}")
+        except Exception:
+            raise RuntimeError(why)
+        v, how = abs(_volume(r, 1e-4)), "tangent rims"
+    if r is None:
         raise RuntimeError(why)
     r = _from_origin(r, c)
     save(to_local(r, job.get("xforms", {}).get(job.get("into", "target"))), job["out"]["result"])
-    return {"faces": r.face_count(), "volume": v, "volume_before": v0, "removed": len(faces)}
+    return {"faces": r.face_count(), "volume": v, "volume_before": v0, "removed": len(faces), "how": how}
+
+
+class _ShellRefused(RuntimeError):
+    """The tangent-rim shell does not cover this pick (the message says why)."""
+
+
+SHELL_TANGENT_DEG = 1.0         # an open face meeting a kept one closer than this: a tangent rim (shell.TANGENT_DEG)
+SHELL_SQUARE_DEG = 1.0          # ... within this of a right angle: a square rim
+
+
+def _shell_open_tangent(body, faces, d, size):
+    """Shell body with the flat faces `faces` taken away where the kernel's
+    shell can't: the kernel's closed hollow (offset faces extended until they
+    meet, which it does build), the picked face and its offset taken out, and
+    each edge of the offset face swept back across the wall to the picked
+    face's plane. At a tangent rim that sweep is the wall's end, square to the
+    kept face (the offsets of tangent faces meet on the offset of their edge);
+    at a square rim it carries the kept wall's inner face up to the plane, and
+    a flat rim face in the plane closes the wall's top -- where the kernel puts
+    it. The removed volume is the offset face's prism, checked exactly.
+
+    Walls inside (d < 0): tangent and square rims; walls outside: tangent rims
+    only (a square rim's outer wall would have to be cut back, not carried on).
+    Two picked faces may not share an edge."""
+    np = _np()
+    t = abs(d)
+    tol = max(1e-7, 1e-6 * size)
+    sin_t = np.sin(np.radians(SHELL_TANGENT_DEG))
+    planes = []
+    for F in faces:
+        if not F.surface().is_planar():
+            raise _ShellRefused("a picked face meets a kept face tangentially and the shell is made here "
+                                "only for flat picked faces")
+        cF = np.array(F.closest_point(tuple(float(x) for x in F.centroid()))[0], float)
+        nF = _face_normal(F, cF)
+        for e in _loop_edges(F, tol):
+            K = [g for g in e.faces() if g != F]
+            if not K:
+                continue
+            if any(g in faces for g in K):
+                raise _ShellRefused("one of the picked faces meets a kept face tangentially, and two "
+                                    "picked faces share an edge (pick faces apart)")
+            K = K[0]
+            t0, t1 = e.parameter_range()
+            angs = []
+            for s in np.linspace(t0, t1, 5):
+                q = np.array(e.point_at(s), float)
+                angs.append(float(np.linalg.norm(np.cross(_face_normal(K, q), nF))) *
+                            (1.0 if float(_face_normal(K, q) @ nF) > 0 else -1.0))
+            if all(0.0 <= a < sin_t for a in angs):
+                continue                                         # tangent
+            if all(abs(abs(a) - 1.0) < 1.0 - np.cos(np.radians(SHELL_SQUARE_DEG)) + 1e-12 for a in angs) \
+                    and d < 0:
+                m = np.array(e.point_at(0.5 * (t0 + t1)), float)
+                step = 1e-3 * size
+                down = K.closest_point(tuple(float(x) for x in m - step * nF))[1]
+                up = K.closest_point(tuple(float(x) for x in m + step * nF))[1]
+                if down < up:
+                    continue                                     # square, the kept face below the plane
+                raise _ShellRefused("a picked face meets a kept face tangentially and another kept face rises "
+                                    "above it")
+            raise _ShellRefused("a picked face meets a kept face tangentially" +
+                                (" and another at a right angle: with walls outside only all-tangent "
+                                 "edges are made" if d > 0 else
+                                 " and another at an angle (only tangent and square edges are made then)"))
+        planes.append((F, cF, nF))
+
+    H = sm.shell_brep(body.copy(), d, extended_offset=True, self_intersection=True, create_solid=True)
+    if H is None or not H.face_count() or not bool(H.is_manifold_solid()):
+        raise RuntimeError("no closed hollow")
+    vH = abs(_volume(H, 1e-6))
+    Hf = list(H.faces())
+    cents = [np.array(g.centroid(), float) for g in Hf]
+    flat = [bool(g.surface().is_planar()) for g in Hf]
+    dels, walls, gone = [], [], 0.0
+    for F, cF, nF in planes:
+        aF = F.area(1e-6)
+        Fo = min(range(len(Hf)), key=lambda k: float(np.linalg.norm(cents[k] - np.array(F.centroid(), float)))
+                 + abs(Hf[k].area(1e-6) - aF))
+        best, Fi = None, None
+        for k, g in enumerate(Hf):
+            if k == Fo or not flat[k]:
+                continue
+            n = _face_normal(g, cents[k])
+            if abs(abs(float(n @ nF)) - 1.0) > 1e-7 or abs(float((cents[k] - cF) @ nF) - d) > 1e-6 * size:
+                continue
+            on = F.closest_point(tuple(float(x) for x in cents[k] - d * nF))[1]
+            if best is None or on < best:
+                best, Fi = on, k
+        if Fi is None or best > 1e-6 * size:
+            raise RuntimeError("the picked face's offset was not found in the hollow")
+        gone += Hf[Fi].area(1e-6) * t
+        v = tuple(float(x) for x in -d * nF)                     # back across the wall to the face's plane
+        walls += [ext.brep_from_surface(sm.create_extrude_surface(_edge_copy(e), v))
+                  for e in _loop_edges(Hf[Fi], tol)]
+        dels += [Hf[Fo], Hf[Fi]]
+    keep = next(g for g in Hf if all(g != x for x in dels))
+    ref = np.array(keep.interior_point(), float)
+    ext.delete_faces(H, dels)
+    for w in walls:
+        ext.append_brep(H, w)
+    st = 10.0 * tol                              # the kernel's tangent intersections are this close
+    H = sm.stitch_advanced(H, st, squeeze_small_edges=False, making_manifold_solid=False)[0]
+    for loop in _open_loops(H, st):              # the square rims' tops, flat in the picked faces' planes
+        for _, curves in _cap_pieces(loop, st):
+            ext.append_brep(H, sm.create_planar_faces(curves))
+    r = sm.stitch_advanced(H, st, squeeze_small_edges=False, making_manifold_solid=True)[0]
+    try:
+        sm.unify_normals(r, _face_at(r, ref), 100)
+    except Exception:
+        pass
+    if r is None or not r.face_count() or not bool(r.is_manifold_solid()):
+        raise RuntimeError("the walls did not close")
+    v = _volume(r, 1e-6)
+    if v < 0:
+        raise RuntimeError("the walls closed inside out")
+    if abs(v - (vH - gone)) > 1e-5 * vH:
+        raise RuntimeError(f"volume {v:.9g}, the hollow less the openings {vH - gone:.9g}")
+    return r
 
 
 def job_remove_fillets(job):
