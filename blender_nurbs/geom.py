@@ -169,15 +169,21 @@ def fit_rows(rows, degree=3, tol=None, fallback=True, max_cvs=None, params=None)
 
 
 def _ls_knots(params, n_cvs, p):
-    """Knot placement for least squares (Piegl & Tiller eq. 9.68/9.69)."""
+    """Knot placement for least squares: Piegl & Tiller eq. 9.68/9.69, centred.
+    The book's knot j sits at sample position j*d - 1 (between params[i-1] and
+    params[i]), a sample early: knots of a mirror-symmetric row aren't
+    symmetric (24 samples, 10 spans: middle knot 0.478) and the fitted net
+    leans toward the row's start. j*d - 1/2 is symmetric, since knot j and
+    knot K - j add up to sample position m."""
     m = len(params) - 1
     n = n_cvs - 1
     U = [0.0] * (p + 1)
     d = (m + 1) / (n - p + 1)
     for j in range(1, n - p + 1):
-        i = int(j * d)
-        a = j * d - i
-        U.append((1 - a) * params[i - 1] + a * params[i])
+        x = j * d - 0.5                  # < m - 1/2, so params[i + 1] exists
+        i = int(x)
+        a = x - i
+        U.append((1 - a) * params[i] + a * params[i + 1])
     U += [1.0] * (p + 1)
     return U
 
