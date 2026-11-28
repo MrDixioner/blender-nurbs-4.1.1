@@ -86,6 +86,7 @@ def apply(obj, A):
     store._cache[obj.session_uid] = (obj[store.PROP_REV], brep)
     if features.history(obj) is not None:
         features.set_placement(obj, A if C is None else A @ C)
+    features.move_step_points(obj, A)     # the faces / edges its steps were picked on moved too
     if mirror:
         features._remap_dependents(obj, marks, turned=natural)
         entries = features.stack(obj)

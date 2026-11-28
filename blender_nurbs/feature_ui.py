@@ -751,7 +751,10 @@ def shows_feature(obj, context):
 
 
 def draw_feature(layout, context):
-    from . import history_ui
+    from . import history_ui, repick
+    if repick.active():                  # re-picking a step's edges / faces: only that
+        repick.draw_panel(layout, context)
+        return
     obj = context.view_layer.objects.active
     if not shows_feature(obj, context):
         return
