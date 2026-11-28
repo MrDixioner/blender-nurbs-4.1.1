@@ -8,6 +8,9 @@ the bottom right of the 3D view (and in the Analyze panel, with Copy):
 * a NURBS body with nothing picked: a closed solid its volume, area and
   centroid (a cross marks it in the view); an open sheet its area;
   several bodies: the totals (the centroid of them all when all are solids);
+* a solid with a material (Analyze > Selection: Material, or a density):
+  its mass; the Analyze panel and Copy add its moments of inertia at the
+  centre of mass (world axes) and the principal ones;
 * curve objects (NURBS, Bezier, poly): their length, the total of every
   spline.
 
@@ -267,12 +270,27 @@ def body_reading(obj, faces=(), edges=()):
         out["volume"] = abs(float(mp["volume"])) * f_vol
         out["area"] = float(mp["area"]) * f_area
         out["centroid"] = (M[:3, :3] @ c + M[:3, 3]) if sim else c
+        out["inertia"] = _inertia(mp, M, s, sim)
     else:
         out["area"] = float(b.area(ACC)) * f_area
         F = b.faces()
         if len(F) <= SHEET_FACES:                 # a fillet surface on its own: its radius
             out["face_radii"] = [_scaled_r(_safe(face_radius, f), f_len) for f in F]
     return out
+
+
+def _inertia(mp, M, s, sim):
+    """The inertia tensor at the centroid, world axes, per unit density
+    (the kernel gives the moments and the products ∫xy dm of a unit density)."""
+    Ix, Iy, Iz = (float(x) for x in mp["moments_of_inertia"])
+    pyz, pxz, pxy = (float(x) for x in mp["products_of_inertia"])
+    T = np.array([[Ix, -pxy, -pxz], [-pxy, Iy, -pyz], [-pxz, -pyz, Iz]])
+    if mp.get("volume", 1.0) < 0.0:
+        T = -T
+    if sim:
+        R = M[:3, :3] / s
+        T = s ** 5 * (R @ T @ R.T)
+    return T
 
 
 def _safe(fn, x):
@@ -392,7 +410,7 @@ def gather(context, settle=False):
     if not objs:
         return None
     info = {"edges": [], "faces": [], "curves": [], "solids": [], "sheets": [], "errors": [], "stale": False,
-            "edge_arcs": [], "face_radii": [], "curve_arcs": [], "sheet_radii": []}
+            "edge_arcs": [], "face_radii": [], "curve_arcs": [], "sheet_radii": [], "bodies": []}
     for o in sorted(objs, key=lambda o: o.name):
         r = _reading(o, settle)
         info["stale"] |= bool(r.get("stale"))
@@ -410,6 +428,8 @@ def gather(context, settle=False):
             info["edge_arcs"] += r.get("edge_arcs", [None] * len(r["edges"]))
         elif r.get("solid"):
             info["solids"].append((r["volume"], r["area"], np.asarray(r["centroid"], float)))
+            info["bodies"].append({"name": o.name, "volume": r["volume"], "centroid": np.asarray(r["centroid"], float),
+                                   "inertia": r.get("inertia"), "density": density(o), "material": material_name(o)})
         else:
             info["sheets"].append(r["area"])
             info["sheet_radii"] += r.get("face_radii", [None])
@@ -491,6 +511,101 @@ def centroid(info):
 
 
 # --------------------------------------------------------------------------
+# Material: density -> mass, inertia
+# --------------------------------------------------------------------------
+
+# (id, name, density kg/m³): typical values, a density can be typed instead
+MATERIALS = (
+    ("STEEL", "Steel", 7850.0), ("STAINLESS", "Stainless Steel", 8000.0), ("ALUMINIUM", "Aluminium", 2700.0),
+    ("TITANIUM", "Titanium", 4430.0), ("BRASS", "Brass", 8500.0), ("COPPER", "Copper", 8960.0),
+    ("ZINC", "Zinc (die cast)", 6600.0), ("MAGNESIUM", "Magnesium", 1800.0),
+    ("ABS", "ABS", 1050.0), ("PLA", "PLA", 1240.0), ("PETG", "PETG", 1270.0), ("PA12", "Nylon PA12", 1010.0),
+    ("PC", "Polycarbonate", 1200.0), ("PMMA", "Acrylic (PMMA)", 1180.0), ("POM", "Acetal (POM)", 1410.0),
+    ("PP", "Polypropylene", 905.0), ("SILICONE", "Silicone", 1100.0), ("RESIN", "SLA Resin", 1150.0),
+    ("OAK", "Oak", 750.0), ("BEECH", "Beech", 720.0), ("PINE", "Pine", 500.0), ("BIRCH_PLY", "Birch Plywood", 680.0),
+    ("MDF", "MDF", 750.0), ("GLASS", "Glass", 2500.0), ("CONCRETE", "Concrete", 2400.0),
+    ("WATER", "Water", 1000.0),
+)
+_DENSITY = {k: d for k, _, d in MATERIALS}
+_NAMES = {k: n for k, n, _ in MATERIALS}
+
+
+def density(obj):
+    """obj's density in kg/m³ (0: no material)."""
+    return max(0.0, float(getattr(obj, "nproto_density", 0.0) or 0.0))
+
+
+def material_name(obj):
+    m = getattr(obj, "nproto_material", "NONE")
+    return _NAMES.get(m, "custom density" if density(obj) > 0.0 else None)
+
+
+_MATERIAL_ITEMS = ([("NONE", "No Material", "No density: no mass")]
+                   + [(k, n, f"{d:g} kg/m³") for k, n, d in MATERIALS]
+                   + [("CUSTOM", "Custom Density", "The density typed next to it")])
+
+
+_setting = [False]
+
+
+def _material_changed(obj, context):
+    if _setting[0]:
+        return
+    m = obj.nproto_material
+    _setting[0] = True
+    try:
+        if m in _DENSITY:
+            obj.nproto_density = _DENSITY[m]
+        elif m == "NONE":
+            obj.nproto_density = 0.0
+    finally:
+        _setting[0] = False
+    _settled()
+
+
+def _density_changed(obj, context):
+    if _setting[0]:
+        return
+    d = obj.nproto_density
+    _setting[0] = True
+    try:
+        if d <= 0.0:
+            obj.nproto_material = "NONE"
+        elif _DENSITY.get(obj.nproto_material) != d:
+            obj.nproto_material = "CUSTOM"
+    finally:
+        _setting[0] = False
+    _settled()
+
+
+def mass(context, info):
+    """The selected solids' mass properties, or None when none has a material:
+    {"mass" kg, "com" (centre of mass, Blender units), "inertia" (3x3 kg·m² at
+    the centre of mass, world axes), "missing" (solids without a material),
+    "material" (the one name, or None when they differ)}."""
+    if not info or not info.get("bodies") or info["sheets"] or info["faces"] or info["edges"] or info["curves"]:
+        return None
+    sl = context.scene.unit_settings.scale_length or 1.0
+    got = [b for b in info["bodies"] if b["density"] > 0.0]
+    if not got:
+        return None
+    ms = [b["density"] * b["volume"] * sl ** 3 for b in got]
+    M = sum(ms)
+    if M <= 0.0:
+        return None
+    com = sum(m * b["centroid"] for m, b in zip(ms, got)) / M
+    T = np.zeros((3, 3))
+    for m, b in zip(ms, got):
+        if b["inertia"] is None:
+            continue
+        d = (b["centroid"] - com) * sl
+        T += b["density"] * np.asarray(b["inertia"], float) * sl ** 5 + m * ((d @ d) * np.eye(3) - np.outer(d, d))
+    names = {b["material"] for b in got}
+    return {"mass": M, "com": com, "inertia": T, "missing": len(info["bodies"]) - len(got),
+            "material": names.pop() if len(names) == 1 else None}
+
+
+# --------------------------------------------------------------------------
 # Text
 # --------------------------------------------------------------------------
 
@@ -528,6 +643,42 @@ def fmt(context, x, dim=1):
         return bpy.utils.units.to_string(us.system, cat, 0.0 if abs(sx) < 1e-15 else sx, precision=5)
     except Exception:
         return _num(x)
+
+
+# the scene's Mass unit: (kilograms per unit, symbol)
+MASS_UNITS = {"TONNES": (1000.0, "t"), "QUINTALS": (100.0, "q"), "KILOGRAMS": (1.0, "kg"),
+              "HECTOGRAMS": (0.1, "hg"), "DEKAGRAMS": (0.01, "dag"), "GRAMS": (1e-3, "g"),
+              "DECIGRAMS": (1e-4, "dg"), "CENTIGRAMS": (1e-5, "cg"), "MILLIGRAMS": (1e-6, "mg"),
+              "MICROGRAMS": (1e-9, "µg"), "TONS": (907.18474, "ton"), "HUNDREDWEIGHT": (45.359237, "cwt"),
+              "STONES": (6.35029318, "st"), "POUNDS": (0.45359237, "lb"), "OUNCES": (0.028349523125, "oz")}
+
+
+def _mass_unit(context, kg):
+    """(kilograms per unit, symbol) to show a mass of kg in."""
+    us = context.scene.unit_settings
+    u = MASS_UNITS.get(us.mass_unit)
+    if u is not None and us.system != 'NONE':
+        return u
+    if us.system == 'IMPERIAL':
+        return MASS_UNITS["POUNDS"] if kg >= 0.45 else MASS_UNITS["OUNCES"]
+    return MASS_UNITS["KILOGRAMS"] if kg >= 1.0 or kg == 0.0 else MASS_UNITS["GRAMS"]
+
+
+def fmt_mass(context, kg):
+    """A mass (kg) in the scene's Mass unit (adaptive: kg or g, lb or oz)."""
+    f, sym = _mass_unit(context, kg)
+    return f"{_num(kg / f)} {sym}"
+
+
+def fmt_inertia(context, I, ref):
+    """A moment of inertia (kg·m²) in the mass unit of ref (kg) times the
+    scene's Length unit squared (kg·mm² for a part in mm)."""
+    us = context.scene.unit_settings
+    f, sym = _mass_unit(context, ref)
+    u = UNITS.get(us.length_unit) if us.system != 'NONE' else None
+    if u is None:
+        u = (0.0254, "in") if us.system == 'IMPERIAL' else (1.0, "m")
+    return f"{_num(I / (f * u[0] ** 2))} {sym}·{u[1]}²"
 
 
 def _sig(x, spread):
@@ -585,8 +736,9 @@ def _count(n, noun):
     return f"{n} {noun}{'' if n == 1 else 's'}"
 
 
-def rows(context, info):
-    """[(label, value)] for the readout; [] for nothing."""
+def rows(context, info, detail=False):
+    """[(label, value)] for the readout; [] for nothing. detail (the Analyze
+    panel, Copy): the moments of inertia too."""
     if not info:
         return []
     out = []
@@ -618,6 +770,24 @@ def rows(context, info):
         tiny = 1e-9 * sum(v for v, _, _ in info["solids"]) ** (1.0 / 3.0)
         out.append(("Centroid", "  ".join(f"{a} {fmt(context, 0.0 if abs(x) < tiny else float(x))}"
                                           for a, x in zip("XYZ", c))))
+    m = mass(context, info)
+    if m is not None:
+        extra = m["material"] or "mixed materials"
+        if m["missing"]:
+            extra = f"{_count(m['missing'], 'solid')} without a material"
+        out.append(("Mass", _with(fmt_mass(context, m["mass"]), extra)))
+        if detail:
+            T, kg = m["inertia"], m["mass"]
+            if len(info["bodies"]) > 1 and c is not None:
+                size = sum(v for v, _, _ in info["solids"]) ** (1.0 / 3.0)
+                if float(np.linalg.norm(m["com"] - c)) > 1e-9 * size:
+                    out.append(("Centre of mass", "  ".join(f"{a} {fmt(context, float(x))}"
+                                                            for a, x in zip("XYZ", m["com"]))))
+            out.append(("Inertia", "  ".join(f"I{a} {fmt_inertia(context, T[k, k], kg)}"
+                                             for k, a in enumerate(("xx", "yy", "zz")))))
+            pr = np.linalg.eigvalsh(0.5 * (T + T.T))
+            out.append(("Principal", "  ".join(f"I{k + 1} {fmt_inertia(context, float(x), kg)}"
+                                               for k, x in enumerate(pr))))
     if info.get("pair") is not None:
         from . import measurepair
         out += measurepair.rows(context, info["pair"])
@@ -632,9 +802,16 @@ def rows(context, info):
 
 
 def text(context, info=None):
-    """The readout as plain text, one reading a line (for Copy and the Info log)."""
+    """The readout as plain text, one reading a line (for Copy and the Info log):
+    with the moments of inertia, and the products ∫xy dm at the centre of mass."""
     info = gather(context) if info is None else info
-    return "\n".join(f"{a}: {b}" for a, b in rows(context, info))
+    lines = [f"{a}: {b}" for a, b in rows(context, info, detail=True)]
+    m = mass(context, info)
+    if m is not None:
+        T, kg = m["inertia"], m["mass"]
+        lines.append("Products (∫xy dm): " + "  ".join(
+            f"P{a} {fmt_inertia(context, -T[i, j], kg)}" for a, i, j in (("xy", 0, 1), ("xz", 0, 2), ("yz", 1, 2))))
+    return "\n".join(lines)
 
 
 # --------------------------------------------------------------------------
@@ -823,7 +1000,7 @@ def draw_panel(col, context):
     """The readout in the Analyze panel, with Copy and the on-screen switch."""
     from . import hints
     info = current(context)
-    lines = rows(context, info)
+    lines = rows(context, info, detail=True)
     box = col.box()
     head = box.row(align=True)
     head.label(text="Selection", icon='DRIVER_DISTANCE')
@@ -841,7 +1018,23 @@ def draw_panel(col, context):
     if not lines:
         box.label(text="Select curves, bodies, or pick faces / edges")
         return
-    for a, b in lines:
+    ob = None
+    if info and info.get("bodies") and not (info["sheets"] or info["faces"] or info["edges"] or info["curves"]):
+        names = {b["name"] for b in info["bodies"]}
+        ob = context.active_object
+        ob = ob if ob is not None and ob.name in names else bpy.data.objects.get(sorted(names)[0])
+    labs = [a for a, _ in lines]
+    at = labs.index("Mass") if "Mass" in labs else next(
+        (k + 1 for k in range(len(labs) - 1, -1, -1) if labs[k] in ("Centroid", "Solid") or labs[k].endswith(" solids")), None)
+    for k, (a, b) in enumerate(lines):
+        if k == at and ob is not None:
+            _material_rows(box, ob, len(info["bodies"]))
+        if a in ("Inertia", "Principal"):              # three moments: one a row (the sidebar is narrow)
+            for j, part in enumerate(b.split("  ")):
+                r = box.row()
+                r.label(text=a if j == 0 else "")
+                r.label(text=part)
+            continue
         r = box.row()
         r.label(text=a)
         r.label(text=b)
@@ -850,6 +1043,19 @@ def draw_panel(col, context):
                 r.prop(p, "centroid_style", text="", icon_only=True)
             r.prop(p, "selection_centroid", text="", emboss=False,
                    icon='HIDE_OFF' if p.selection_centroid else 'HIDE_ON')
+    if at is not None and at >= len(lines) and ob is not None:
+        _material_rows(box, ob, len(info["bodies"]))
+
+
+def _material_rows(box, ob, n):
+    """The solid's material and density (several solids: the active one's;
+    Alt sets them all)."""
+    r = box.row()
+    r.label(text="Material" if n == 1 else f"Material ({ob.name})")
+    r.prop(ob, "nproto_material", text="")
+    r = box.row()
+    r.label(text="Density")
+    r.prop(ob, "nproto_density", text="kg/m³")
 
 
 class NPROTO_OT_measure_copy(bpy.types.Operator):
@@ -870,3 +1076,21 @@ class NPROTO_OT_measure_copy(bpy.types.Operator):
 
 
 classes = (NPROTO_OT_measure_copy,)
+
+
+def register():
+    from bpy.props import EnumProperty, FloatProperty
+    bpy.types.Object.nproto_material = EnumProperty(
+        name="Material", items=_MATERIAL_ITEMS, default="NONE", update=_material_changed,
+        description="What the solid is made of: its density gives its mass and inertia in the selection "
+                    "readout (Alt-click sets every selected object)")
+    bpy.types.Object.nproto_density = FloatProperty(
+        name="Density", default=0.0, min=0.0, soft_max=25000.0, precision=1, step=100,
+        update=_density_changed,
+        description="Density in kg/m³ (0: no material, no mass). Alt-drag sets every selected object")
+
+
+def unregister():
+    for k in ("nproto_material", "nproto_density"):
+        if hasattr(bpy.types.Object, k):
+            delattr(bpy.types.Object, k)

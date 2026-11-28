@@ -885,7 +885,7 @@ class NPROTO_OT_cv_nudge(bpy.types.Operator):
         else:
             from .drawtools import NUMPAD_CHARS
             ch = getattr(event, "unicode", "") or NUMPAD_CHARS.get(et, "")
-            if ch and (self._typed or ch in "0123456789.-+") and not event.ctrl:
+            if ch and (self._typed or ch in "0123456789.-+=") and not event.ctrl:
                 self._typed += ch
         self._refresh(context)
         return {'RUNNING_MODAL'}

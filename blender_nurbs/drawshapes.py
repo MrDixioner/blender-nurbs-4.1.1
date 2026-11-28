@@ -185,7 +185,7 @@ from mathutils import Matrix, Vector  # noqa: E402
 
 from . import draw, hints, linesolve  # noqa: E402
 from .drawtools import (MOUSE_SHAPE, REFRESH_KEYS, SNAP_PX, SketchMixin, _select_new, arc_points,  # noqa: E402
-                        parse_length, tangent_arc)
+                        parse_length, parse_number, tangent_arc)
 
 COL_PICKED = (1.0, 1.0, 1.0, 1.0)
 COL_HOVER_LINE = (1.0, 0.85, 0.2, 1.0)
@@ -238,7 +238,7 @@ class _ShapeTool(SketchMixin):
         out = dict(self._vals)
         if self._buf and self._field:
             try:
-                out[self._field] = (float(eval(self._buf, {"__builtins__": {}}, {})) if self._field in self.NUMBERS
+                out[self._field] = (parse_number(context, self._buf) if self._field in self.NUMBERS
                                     else parse_length(context, self._buf))
             except Exception:
                 pass
@@ -291,7 +291,7 @@ class _ShapeTool(SketchMixin):
         if self.hints_key(context, event):
             return {'RUNNING_MODAL'}
         ch = self.typed_char(event)
-        if self.typing_ready() and ch and (ch in "0123456789.-+*/'\"" or (self._buf and (ch.isalpha() or ch == " "))) \
+        if self.typing_ready() and ch and (ch in "0123456789.-+*/'\"=" or (self._buf and (ch.isalpha() or ch == " "))) \
                 and not (event.ctrl or event.alt or event.oskey):
             self._buf += ch
             self._preview(context, event)
