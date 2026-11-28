@@ -619,7 +619,7 @@ class _PointsTool(SketchMixin):
         if self._in_stage() and not self._buf and ch in "*/":
             return False            # the scale stage: the copies were set before it
         copies_typed = self._buf[:1] in ("*", "/")
-        if (not self._buf and ch in "0123456789.-+*/") \
+        if (not self._buf and ch in "0123456789.-+*/=") \
                 or (self._buf and not copies_typed and (ch in "0123456789.-+*/'\" ()" or ch.isalpha())) \
                 or (copies_typed and ch.isdigit()):
             if ch in "*/" and not self._buf and not self.allow_copies:

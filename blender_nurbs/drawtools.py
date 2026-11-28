@@ -214,13 +214,31 @@ REF_UNIT = {"INCHES": "in", "FEET": "ft", "THOU": "thou", "MILES": "mi", "MILLIM
 
 def parse_length(context, text):
     """Typed length in Blender units: unit letters are honoured (2ft 6in, 10mm),
-    a plain number is in the scene's display length unit."""
+    a plain number is in the scene's display length unit, a pinned
+    measurement's name is its length (=M1, =M1/2: measurefield)."""
+    from .measurefield import expand, single
+    v = single(context, text, "LENGTH")
+    if v is not None:
+        return v
+    text = expand(context, text, "LENGTH")
+    if not text:
+        raise ValueError("nothing typed")
     us = context.scene.unit_settings
     if us.system == 'NONE':
-        return float(text)
+        return float(eval(text, {"__builtins__": {}}, {}))
     ref = REF_UNIT.get(us.length_unit, "in" if us.system == 'IMPERIAL' else "m")
     meters = bpy.utils.units.to_value(us.system, 'LENGTH', text, str_ref_unit=ref)
     return meters / (us.scale_length or 1.0)
+
+
+def parse_number(context, text, kind="ANGLE"):
+    """A typed angle (degrees) or plain number: 45/2, a pinned measurement's
+    name (=M1: its angle; measurefield)."""
+    from .measurefield import expand, single
+    v = single(context, text, kind)
+    if v is not None:
+        return v
+    return float(eval(expand(context, text, kind), {"__builtins__": {}}, {}))
 
 
 def chain_lines(lines, tol=1e-9):
@@ -2335,7 +2353,7 @@ class NPROTO_OT_draw_line(SketchMixin, bpy.types.Operator):
                 if self._field == "LEN":
                     L = parse_length(context, self._buf)
                 else:
-                    A = float(eval(self._buf, {"__builtins__": {}}, {}))
+                    A = parse_number(context, self._buf)
             except Exception:
                 pass
         return L, A
@@ -2772,7 +2790,7 @@ class NPROTO_OT_draw_line(SketchMixin, bpy.types.Operator):
             self._reset_typing()
         typing = self._start is not None
         ch = self.typed_char(event)
-        if typing and ch and (ch in "0123456789.-+*/'\"" or (self._buf and (ch.isalpha() or ch == " "))) \
+        if typing and ch and (ch in "0123456789.-+*/'\"=" or (self._buf and (ch.isalpha() or ch == " "))) \
                 and not (event.ctrl or event.alt or event.oskey):
             self._buf += ch
             self._preview(context, self._target(context, event))
@@ -3055,7 +3073,7 @@ class NPROTO_OT_draw_plane(SketchMixin, bpy.types.Operator):
             return {'RUNNING_MODAL'}
         typing = self._start is not None
         ch = self.typed_char(event)
-        if typing and ch and (ch in "0123456789.-+*/'\"" or (self._buf and (ch.isalpha() or ch == " "))) \
+        if typing and ch and (ch in "0123456789.-+*/'\"=" or (self._buf and (ch.isalpha() or ch == " "))) \
                 and not (event.ctrl or event.alt or event.oskey):
             self._buf += ch
             self._preview(context, self.pick_point(context, event), event)
@@ -3375,7 +3393,7 @@ class NPROTO_OT_draw_profile(SketchMixin, bpy.types.Operator):
             return {'RUNNING_MODAL'}
         placed = self._center is not None
         ch = self.typed_char(event)
-        if placed and ch and (ch in "0123456789.-+*/'\"" or (self._buf and (ch.isalpha() or ch == " "))) \
+        if placed and ch and (ch in "0123456789.-+*/'\"=" or (self._buf and (ch.isalpha() or ch == " "))) \
                 and not (event.ctrl or event.alt or event.oskey):
             self._buf += ch
             self._preview(context, event)

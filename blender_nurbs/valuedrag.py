@@ -49,7 +49,7 @@ NAV = {'MIDDLEMOUSE', 'WHEELUPMOUSE', 'WHEELDOWNMOUSE', 'TRACKPADPAN', 'TRACKPAD
        'NDOF_MOTION', 'ACCENT_GRAVE'}
 NUMPAD_CHARS = {f"NUMPAD_{i}": str(i) for i in range(10)} | {
     "NUMPAD_PERIOD": ".", "NUMPAD_MINUS": "-", "NUMPAD_PLUS": "+", "NUMPAD_SLASH": "/", "NUMPAD_ASTERIX": "*"}
-NUMBER_START = set("0123456789.-+")
+NUMBER_START = set("0123456789.-+=")      # = starts an expression: =M1 (a pinned measurement)
 PULL_PX = 6.0           # a press on the input becomes a pull once the mouse moved this far
 HANDLE_PX = 16.0        # a handle can be grabbed this close to it
 SHAFT_PX = 7.0          # ... or this close to the arrow's shaft
@@ -300,11 +300,12 @@ class ValueDrag:
 
     def _parse(self, context, text):
         text = text.strip().replace("°", "").replace("×", "").lstrip("x")
-        if text in ("", "-", "+", "."):
+        if text in ("", "-", "+", ".", "="):
             return None
         try:
             if self._is_angle() or self._is_ratio():
-                return float(eval(text, {"__builtins__": {}}, {}))      # 3*2, 45/2
+                from .drawtools import parse_number                     # 3*2, 45/2, =M1
+                return parse_number(context, text, "ANGLE" if self._is_angle() else "NONE")
             from .drawtools import parse_length
             return parse_length(context, text)
         except Exception:
