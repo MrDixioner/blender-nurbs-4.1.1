@@ -586,7 +586,8 @@ def _coons_energy(S, size):
 def corners(sides, max_cand=8, min_turn=25.0, fixed=None):
     """The four loop points (indices into the flat loop) the patch's base is
     spanned between: among the sharpest corners, the four whose Coons patch
-    bends least; a loop with fewer corners gets the rest at quarter lengths.
+    bends least; a loop with fewer corners gets the rest where they split the
+    longest stretches between them evenly (the middle of each of two sides).
     fixed: loop indices that must be among them (picked by hand); four of
     them are the answer as they are."""
     from itertools import combinations
@@ -607,15 +608,22 @@ def corners(sides, max_cand=8, min_turn=25.0, fixed=None):
         if all(min(abs(cum[i] - cum[j]), cum[-1] - abs(cum[i] - cum[j])) > near for j in cand):
             cand.append(int(i))
     if len(cand) < 4:
-        s0 = cum[cand[0]] if cand else 0.0
-        extra = []
-        for q in range(4):
-            s = (s0 + q * cum[-1] / 4) % cum[-1]
-            i = int(np.argmin(np.abs(cum[:-1] - s)))
-            d = min([min(abs(cum[i] - cum[j]), cum[-1] - abs(cum[i] - cum[j])) for j in cand] or [np.inf])
-            extra.append((d, i))
-        extra.sort(reverse=True)
-        cand += [i for _, i in extra[:4 - len(cand)]]
+        # the missing corners split the stretches between the corners found
+        # evenly by arc length, the longest first: two corners get one more in
+        # the middle of each side between them (a symmetric opening keeps a
+        # symmetric base), one or none get quarters of the loop
+        L = cum[-1]
+        base = sorted(cand) or [0]
+        gaps = [(cum[base[k + 1]] if k + 1 < len(base) else cum[base[0]] + L) - cum[base[k]] for k in range(len(base))]
+        split = [0] * len(base)
+        for _ in range(4 - len(base)):
+            k = int(np.argmax([g / (e + 1) for g, e in zip(gaps, split)]))
+            split[k] += 1
+        cand = list(dict.fromkeys(cand + base))
+        for k, e in enumerate(split):
+            for j in range(1, e + 1):
+                s = (cum[base[k]] + gaps[k] * j / (e + 1)) % L
+                cand.append(int(np.argmin(np.abs(cum[:-1] - s))))
     best = None
     for combo in combinations(sorted(set(cand)), 4):
         if len(set(combo)) < 4 or not set(fixed) <= set(combo):
@@ -1671,7 +1679,8 @@ def loop_sides(inputs, p=None, m=None):
             pts = np.array([kc.evaluate(t) for t in np.linspace(t0, t1, 16)])
             lengths.append(float(np.sum(np.linalg.norm(np.diff(pts, axis=0), axis=1))))
         total = sum(lengths) or 1.0
-        counts = [int(np.clip(160 * L / total, 10, 80)) for L in lengths]
+        # odd: every edge has a sample at its middle (where a made-up corner goes)
+        counts = [int(np.clip(160 * L / total, 10, 80)) | 1 for L in lengths]
     else:
         counts = [m] * len(loop)
     raw = []
