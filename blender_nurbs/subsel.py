@@ -364,16 +364,23 @@ STEP_FACE_OPS = ("edge_fillet", "push_pull", "rotate_face", "move_face", "replac
 MADE_OPS = ("shell", "remove_fillets", "merge_faces", "remove_faces")   # faces kept by steps.store_made
 
 
+def _step_open(obj, pg):
+    """A step of obj is open from the History list and still picked there
+    (obj active and selected): its faces / edges are drawn blue. A step left
+    open with nothing picked (an undo, a pick that moved on) draws nothing."""
+    return (pg is not None and pg.focus and pg.index >= 0 and store.is_nurbs(obj)
+            and picked_in_tree(bpy.context) is obj)
+
+
 def step_faces(obj):
     """The faces the history step open in the panel made or moved (an edge
     fillet: its fillet faces; Push / Pull, Rotate Face, Replace Face: the
     faces it moved or put in; Move Face: the whole feature it moved; Face
     CVs: the sculpted face; Shell, Remove Fillets / Edges / Faces: the faces
-    it made or changed, kept by steps.store_made), while that body is the
-    active one; [] otherwise."""
+    it made or changed, kept by steps.store_made), while that step is the
+    one picked in the History list; [] otherwise."""
     pg = getattr(obj, "nproto_step", None)
-    if (pg is None or not pg.focus or pg.index < 0 or obj != bpy.context.view_layer.objects.active
-            or not store.is_nurbs(obj)):
+    if not _step_open(obj, pg):
         return []
     try:
         raw = json.loads(obj.get("nproto_stack", "[]"))
@@ -464,11 +471,10 @@ def _iso_edges(obj, isos, at=None):
 def step_edges(obj):
     """The edges the history step open in the panel made or acted on
     (Imprint: its new edges, kept by steps.store_made; Extend: the side it
-    grew; Match / Align: the sides it matched), while that body is the
-    active one; [] otherwise."""
+    grew; Match / Align: the sides it matched), while that step is the one
+    picked in the History list; [] otherwise."""
     pg = getattr(obj, "nproto_step", None)
-    if (pg is None or not pg.focus or pg.index < 0 or obj != bpy.context.view_layer.objects.active
-            or not store.is_nurbs(obj)):
+    if not _step_open(obj, pg):
         return []
     try:
         raw = json.loads(obj.get("nproto_stack", "[]"))
@@ -1033,12 +1039,16 @@ def clear_tree_pick():
 
 @bpy.app.handlers.persistent
 def _tree_pick_watch(scene, depsgraph=None):
-    """Selecting something else in the viewport (or nothing) ends the History pick."""
-    if TREE_PICK["name"] is None:
-        return
+    """Selecting something else in the viewport (or nothing) ends the History
+    pick; a step still open on the active body without it (an undo brought
+    the open step back, the pick moved on) closes."""
     try:
-        if picked_in_tree(bpy.context) is None:
+        if TREE_PICK["name"] is not None and picked_in_tree(bpy.context) is None:
             clear_tree_pick()
+        act = bpy.context.view_layer.objects.active
+        pg = getattr(act, "nproto_step", None) if act is not None else None
+        if pg is not None and pg.focus and act.name != TREE_PICK["name"]:
+            pg.focus = False
     except Exception as exc:
         print("NURBS history pick:", exc)
 
@@ -1117,13 +1127,30 @@ def draw_view(ctx, draw_lines, draw_tris, edge_bias):
     if ctx.mode != 'OBJECT':
         return
     tp = tree_pick(ctx)
-    if tp is not None and not get(tp)[1]:
+    if tp is not None:                           # (picked faces / edges are drawn over it)
         try:
             _draw_tree_pick(ctx, tp, draw_lines, draw_tris, edge_bias)
         except Exception as exc:
             print("NURBS history pick: draw", exc)
     gpu.state.depth_test_set('LESS_EQUAL')
     gpu.state.blend_set('ALPHA')
+    act = ctx.view_layer.objects.active
+    if act is not None and act.visible_get():   # the open step, under the picked faces / edges
+        a = get_all(act)
+        for i in step_faces(act):
+            if i in a["FACE"]:
+                continue
+            try:
+                _draw_face(ctx, act, i, COL_STEP, COL_STEP_LINE, 2.5, draw_lines, draw_tris, edge_bias)
+            except Exception as exc:
+                print("NURBS step faces: draw", exc)
+        for i in step_edges(act):
+            if i in a["EDGE"]:
+                continue
+            try:
+                _draw_edge(ctx, act, i, COL_STEP_LINE, 4.0, draw_lines, edge_bias)
+            except Exception as exc:
+                print("NURBS step edges: draw", exc)
     for ob in ctx.selected_objects:
         if not store.is_nurbs(ob) or not ob.visible_get():
             continue
@@ -1137,18 +1164,6 @@ def draw_view(ctx, draw_lines, draw_tris, edge_bias):
                         _draw_edge(ctx, ob, i, COL_PICK_LINE, 4.0, draw_lines, edge_bias)
                 except Exception as exc:
                     print("NURBS select: draw", exc)
-    act = ctx.view_layer.objects.active
-    if act is not None and act.visible_get() and not get(act)[1]:
-        for i in step_faces(act):
-            try:
-                _draw_face(ctx, act, i, COL_STEP, COL_STEP_LINE, 2.5, draw_lines, draw_tris, edge_bias)
-            except Exception as exc:
-                print("NURBS step faces: draw", exc)
-        for i in step_edges(act):
-            try:
-                _draw_edge(ctx, act, i, COL_STEP_LINE, 4.0, draw_lines, edge_bias)
-            except Exception as exc:
-                print("NURBS step edges: draw", exc)
     key = HOVER["key"]
     if key is not None and key[1] in kinds(ctx):
         ob = bpy.data.objects.get(key[0])

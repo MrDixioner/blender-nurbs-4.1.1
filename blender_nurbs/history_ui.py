@@ -358,6 +358,8 @@ def _focus(context, obj, root, reveal=False):
     context.view_layer.objects.active = obj
     from . import draw, subsel
     draw.ghost["name"] = obj.name if not features.is_shown(obj) else None
+    if subsel.TREE_PICK["name"] != obj.name:
+        subsel.clear_tree_pick()               # the row picked before lets go (its open step closes)
     subsel.TREE_PICK["name"] = obj.name        # drawn blue while it stays the active one
     context.scene["nproto_tree_root"] = root or obj.name
     _redraw(context)
