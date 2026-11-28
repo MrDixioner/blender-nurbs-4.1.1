@@ -258,5 +258,42 @@ check("near-tangent rim: the preview's moves stay within a box corner's (sqrt 3)
 check("near-tangent rim: the wall ends along the kept face's normal (in the cap planes)", along,
       str([np.round(D, 4).tolist() for P, D in crease]))
 
+# the user's "shell bug.blend": a box with a setback corner blend where three
+# fillets meet, the left and bottom faces (sharing an edge) taken away. The
+# kernel's offset of the corner blend folds near its edges (slivers, up to the
+# wall off; at some thicknesses a speck of a face plugs a hole in it) -- the
+# worker rebuilds it on the exact offset. With extended offsets the kernel
+# fails at scattered thicknesses (0.014 here): retried without, where the
+# offsets meet anyway.
+import gzip
+clear()
+ctx.scene.nproto_settings.construction_history = True
+with gzip.open(os.path.join(ROOT, "tests", "data", "shell_corner_blend.sm.gz"), "rt") as f:
+    corner_text = f.read()
+corner_src = store.brep_from_text(corner_text)
+blend = min(corner_src.faces(), key=lambda F: F.closest_point((0.1636, -0.0938, 0.1389))[1])
+open_pts = [(-0.01255, -0.11753, 0.07812), (0.08735, -0.11753, 0.0)]       # the left and the bottom face
+for t in (0.01200786, 0.011, 0.014):
+    clear()
+    C = store.new_object_text(ctx, "Corner", corner_text)
+    select(C)
+    r = run(bpy.ops.nproto.shell, faces=faces(*[(C, p) for p in open_pts]), thickness=t)
+    off = 0.0
+    if r == {'FINISHED'}:
+        for X in store.get_brep(C).faces():
+            xs = X.surface()
+            if xs.is_planar() or abs(blend.closest_point(tuple(X.interior_point()))[1] - t) > 1e-4 \
+                    or any(abs(F.closest_point(tuple(X.interior_point()))[1] - t) < 1e-6
+                           for F in corner_src.faces() if F != blend):
+                continue
+            (a0, a1), (b0, b1) = xs.u_domain(), xs.v_domain()
+            for u in np.linspace(a0, a1, 81):
+                for v in np.linspace(b0, b1, 81):
+                    if X.classify_uv(u, v) != "outside":
+                        off = max(off, abs(blend.closest_point(tuple(xs.evaluate(u, v)))[1] - t))
+    check(f"corner blend, left + bottom open, walls {t:g}: shelled, the inner corner on the exact offset",
+          r == {'FINISHED'} and solid(C) and nfaces(C) == 18 and 0.0 < off < 1e-6,
+          f"{r} faces {nfaces(C)} corner off {off:.1e}")
+
 print("ALL OK" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)
