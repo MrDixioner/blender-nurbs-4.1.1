@@ -979,23 +979,20 @@ NET_EXT_MAX = 1.5                         # CV net extent vs the boundary's, abo
 def net_folds(X):
     """Number of quad corners of the CV net that turn the wrong way (a crossed /
     bow-tie quad has at least one)."""
-    nu, nv = X.shape[:2]
+    X = np.asarray(X, float)
     tiny = 1e-9 * (float(np.ptp(X.reshape(-1, 3), axis=0).max()) or 1.0)
-    bad = 0
-    for i in range(nu - 1):
-        for j in range(nv - 1):
-            a, b, c, d = X[i, j], X[i + 1, j], X[i + 1, j + 1], X[i, j + 1]
-            if min(np.linalg.norm(b - a), np.linalg.norm(c - b), np.linalg.norm(d - c), np.linalg.norm(a - d)) < tiny:
-                continue        # a quad on a collapsed side (3-sided patch) is a triangle
-            cr = (np.cross(b - a, d - a), np.cross(c - b, a - b), np.cross(d - c, b - c), np.cross(a - d, c - d))
-            nq = cr[0] + cr[1] + cr[2] + cr[3]
-            ln = np.linalg.norm(nq)
-            if ln < 1e-14:
-                continue
-            # a corner that turns back by more than 5% of the quad's mean corner area
-            # (a nearly straight corner of a smooth net is not a fold)
-            bad += sum(1 for v in cr if float(v @ nq) / ln < -0.05 * ln / 4.0)
-    return bad
+    a, b, c, d = X[:-1, :-1], X[1:, :-1], X[1:, 1:], X[:-1, 1:]           # every quad at once
+    nrm = lambda v: np.sqrt(np.sum(v * v, axis=-1))
+    shortest = np.minimum(np.minimum(nrm(b - a), nrm(c - b)), np.minimum(nrm(d - c), nrm(a - d)))
+    cr = (np.cross(b - a, d - a), np.cross(c - b, a - b), np.cross(d - c, b - c), np.cross(a - d, c - d))
+    nq = cr[0] + cr[1] + cr[2] + cr[3]
+    ln = nrm(nq)
+    # skipped: a quad on a collapsed side (3-sided patch, a triangle) or with no area
+    ok = (shortest >= tiny) & (ln >= 1e-14)
+    ln_ = np.where(ok, ln, 1.0)
+    # a corner that turns back by more than 5% of the quad's mean corner area
+    # (a nearly straight corner of a smooth net is not a fold)
+    return int(sum(np.count_nonzero(ok & (np.sum(v * nq, axis=-1) / ln_ < -0.05 * ln_ / 4.0)) for v in cr))
 
 
 def _end_stencil(U, p, at_end):
@@ -1012,6 +1009,17 @@ def _end_stencil(U, p, at_end):
     else:
         d2 = (0.0, 0.0, 0.0)
     return d1, d2
+
+
+def _lsq_full_rank(M, v):
+    """Least squares min |M y - v| for a full-column-rank M: QR + solve, about
+    twice as fast as lstsq's SVD. _ls_solve's systems always have full rank
+    (every CV has a W_FILL row); lstsq stays the fallback."""
+    try:
+        Q, R = np.linalg.qr(M)
+        return np.linalg.solve(R, Q.T @ v)
+    except np.linalg.LinAlgError:
+        return np.linalg.lstsq(M, v, rcond=None)[0]
 
 
 def _ls_solve(X0, sides, ks, weights, prefs, Uu, p, Uv, q, size):
@@ -1144,7 +1152,7 @@ def _ls_solve(X0, sides, ks, weights, prefs, Uu, p, Uv, q, size):
         return x0.reshape(nu, nv, 3)
     def solve_free(A, rhs_, AZ=None):
         AZ = A @ Z if AZ is None else AZ
-        return x0 + Z @ np.linalg.lstsq(AZ, rhs_ - A @ x0, rcond=None)[0]
+        return x0 + Z @ _lsq_full_rank(AZ, rhs_ - A @ x0)
 
     # the G2 rows with a neighbour curvature form, vectorised: row indices,
     # weights, stencils as a (rows, nu*nv) matrix on the CVs, and the 3x3 forms
@@ -1159,7 +1167,22 @@ def _ls_solve(X0, sides, ks, weights, prefs, Uu, p, Uv, q, size):
         nl_Q = np.array([m[4] for m in nl])
 
     def solve_all(A1, b1):
-        x = solve_free(A1, b1)
+        if not nl:
+            return solve_free(A1, b1)
+        # Only the G2 rows (nl_ri) change between the Gauss-Newton steps below.
+        # The other rows are factored once (A Z = Q R): each step then solves
+        # [R; G2 rows] instead of the whole tall system. Same normal equations,
+        # same singular values (so lstsq truncates alike), same answer up to
+        # rounding -- a few times faster (Quad Sided tries up to 24 nets).
+        A1Z = A1 @ Z
+        keep = np.ones(len(b1), bool)
+        keep[nl_ri] = False
+        Qk, Rk = np.linalg.qr(A1Z[keep])
+        ck = Qk.T @ (b1[keep] - A1[keep] @ x0)
+
+        def solve_g2(A_nl, rhs_nl, AZ_nl):
+            return x0 + Z @ _lsq_full_rank(np.vstack([Rk, AZ_nl]), np.concatenate([ck, rhs_nl - A_nl @ x0]))
+        x = solve_g2(A1[nl_ri], b1[nl_ri], A1Z[nl_ri])
         # G2 means n.S'' = II_neighbour(S', S') with S' the patch's ACTUAL cross
         # derivative: quadratic in the CVs. Gauss-Newton: linearise the right side
         # around the current solution, II(S',S') ~ 2 II(S'k, S') - II(S'k, S'k),
@@ -1168,7 +1191,6 @@ def _ls_solve(X0, sides, ks, weights, prefs, Uu, p, Uv, q, size):
         # undamped step can run away when a neighbour's curvature in the patch's
         # oblique cross direction feeds back into the cross derivative.
         if nl:
-            A1Z = A1 @ Z
             base_rows = A1[nl_ri]
 
             def objective(x_):
@@ -1181,13 +1203,9 @@ def _ls_solve(X0, sides, ks, weights, prefs, Uu, p, Uv, q, size):
             for _ in range(G2_PASSES):
                 d1v = nl_S @ x.reshape(-1, 3)
                 g = np.einsum("kij,kj->ki", nl_Q, d1v)                  # (rows, 3)
-                A = A1.copy()
-                A[nl_ri] = base_rows - (2.0 * nl_w)[:, None] * (nl_S[:, :, None] * g[:, None, :]).reshape(len(nl), -1)
-                rhs_ = b1.copy()
-                rhs_[nl_ri] = -nl_w * np.einsum("ki,ki->k", d1v, g)
-                AZ = A1Z.copy()
-                AZ[nl_ri] = A[nl_ri] @ Z
-                dx = solve_free(A, rhs_, AZ) - x
+                A_nl = base_rows - (2.0 * nl_w)[:, None] * (nl_S[:, :, None] * g[:, None, :]).reshape(len(nl), -1)
+                rhs_nl = -nl_w * np.einsum("ki,ki->k", d1v, g)
+                dx = solve_g2(A_nl, rhs_nl, A_nl @ Z) - x
                 alpha, accepted = 1.0, False
                 while alpha > 1e-3:
                     f_new = objective(x + alpha * dx)
