@@ -357,6 +357,9 @@ jobs:
 
           Built from the same files that passed the headless test suite on all three systems; every zip passed Blender's extension validator.
           EOF
+          # The change list from the "Version X.Y.Z: ..." commit's message, if there is one.
+          python3 tools/release_changes.py "$version" "$GITHUB_SHA" > changes.md
+          if [[ -s changes.md ]]; then printf '\n' >> notes.md; cat changes.md >> notes.md; fi
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" dist/*.zip --clobber
             gh release edit "$tag" --notes-file notes.md
