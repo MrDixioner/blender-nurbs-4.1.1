@@ -434,6 +434,8 @@ def draw_steps(box, obj, only=None, bare=False):
     if not entries:
         return
     pg = obj.nproto_step
+    from . import repick, steps as _steps
+    doubts = _steps.doubtful_steps(obj)
     col = box.column(align=True)
     if only is None:
         col.label(text="History steps (applied in order)", icon='SORTSIZE')
@@ -448,6 +450,7 @@ def draw_steps(box, obj, only=None, bare=False):
                          emboss=False).index = k
             sub = row.row(align=True)
             sub.active = not off
+            sub.alert = k in doubts and not off      # a pick may have jumped (Re-pick in the step)
             ins = ", ".join(o.name for o, _ in e["inputs"])
             sub.operator("nproto.open_step", text=f"{k + 1}. {step_label(e)}" + (f"  ({ins})" if ins else ""),
                          icon='DISCLOSURE_TRI_DOWN' if is_open else 'DISCLOSURE_TRI_RIGHT', emboss=False).index = k
@@ -512,6 +515,16 @@ def draw_steps(box, obj, only=None, bare=False):
                         inner.prop(pg, name)
             else:
                 inner.label(text=STEP_NOTE.get(e["op"], "No settings"), icon='INFO')
+            if repick.can_repick(e):
+                pr = inner.row(align=True)
+                pr.label(text=f"Picks: {repick.pick_noun(e)}",
+                         icon='EDGESEL' if repick.OPS[e["op"]][0] == "EDGE" else 'FACESEL')
+                rp = pr.operator("nproto.repick_step", text="Re-pick", icon='RESTRICT_SELECT_OFF')
+                rp.name, rp.index = obj.name, k
+                if k in doubts and not off:
+                    warn = inner.row()
+                    warn.alert = True
+                    warn.label(text="A pick may be wrong: Re-pick", icon='ERROR')
             if rims and rims.get("rings"):
                 from .ops_trim import ring_summary
                 note = inner.column(align=True)
@@ -627,8 +640,10 @@ def _row_step(col, obj, k, e, picked, root):
     head, _, rest = step_label(e).partition(" · ")
     off = e["params"].get("_off")
     on = obj == picked and obj.nproto_step.focus and obj.nproto_step.index == k
-    op = lft.operator("nproto.tree_step", text=f"{k + 1}. {head}", icon=STEP_ICON.get(e["op"], 'MODIFIER'),
-                      emboss=on, depress=on)
+    from .steps import doubtful_steps
+    lft.alert = not off and k in doubtful_steps(obj)       # a pick may have jumped (Re-pick in the step)
+    op = lft.operator("nproto.tree_step", text=f"{k + 1}. {head}",
+                      icon='ERROR' if lft.alert else STEP_ICON.get(e["op"], 'MODIFIER'), emboss=on, depress=on)
     op.name, op.root, op.index = obj.name, root.name, k
     r = sp.row(align=True)
     r.active = not off
