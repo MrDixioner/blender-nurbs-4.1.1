@@ -440,6 +440,8 @@ class VIEW3D_MT_nproto_tools(bpy.types.Menu):
 
     def draw(self, context):
         lay = self.layout
+        lay.menu("VIEW3D_MT_nproto_context", text="For the Selection (F)", icon='RESTRICT_SELECT_OFF')
+        lay.separator()
         lay.menu("VIEW3D_MT_nproto_curves", icon='CURVE_NCURVE')
         lay.menu("VIEW3D_MT_nproto_surfaces", icon='SURFACE_NSURFACE')
         lay.separator()
