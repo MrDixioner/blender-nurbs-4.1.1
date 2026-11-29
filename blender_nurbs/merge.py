@@ -34,9 +34,28 @@ def _k():
     return m, m.blender_ext
 
 
+_BASIS_MEMO = {}
+_BASIS_MEMO_BYTES = [0]
+BASIS_MEMO_LIMIT = 64 << 20
+
+
 def _basis(U, p, ts, der=0):
+    """Basis matrix (cached: the fits ask the same knots and parameters for
+    every row and every try; emptied past BASIS_MEMO_LIMIT bytes). Callers
+    must not write into the result."""
     from .kernel.classa import basis
-    return basis(U, p, ts, der)
+    U, ts = np.asarray(U, float), np.asarray(ts, float)
+    key = (U.tobytes(), int(p), ts.tobytes(), int(der))
+    B = _BASIS_MEMO.get(key)
+    if B is None:
+        B = basis(U, p, ts, der)
+        nb = getattr(B, "nbytes", 0) + len(key[0]) + len(key[2])
+        if _BASIS_MEMO_BYTES[0] + nb > BASIS_MEMO_LIMIT:
+            _BASIS_MEMO.clear()
+            _BASIS_MEMO_BYTES[0] = 0
+        _BASIS_MEMO[key] = B
+        _BASIS_MEMO_BYTES[0] += nb
+    return B
 
 
 # ---------------------------------------------------------------------------
@@ -432,11 +451,17 @@ def reduce_knots(net, ref, surf_err, tol, cont, edge_tol, kmin=0.0, max_iter=400
     return cur, err
 
 
+def _degrees(p):
+    """(pu, pv) from one degree for both directions or a pair."""
+    return (int(p), int(p)) if np.isscalar(p) else (int(p[0]), int(p[1]))
+
+
 def fit_surface(ref, p, Uu, Uv, cont, m):
     """Tensor-product least squares of the reference on knots Uu x Uv (degree
-    p), keeping each constrained side's derivative curves (two passes: along v
+    p, or (pu, pv) per direction), keeping each constrained side's derivative curves (two passes: along v
     for every sample row and for the u-derivative rows at the u ends, then
     along u)."""
+    pu, pv = _degrees(p)
     t = np.linspace(0, 1, m)
     kv0, kv1 = max(-1, cont.get("v0", -1)), max(-1, cont.get("v1", -1))
     ku0, ku1 = max(-1, cont.get("u0", -1)), max(-1, cont.get("u1", -1))
@@ -447,7 +472,7 @@ def fit_surface(ref, p, Uu, Uv, cont, m):
         en = [ref(us, [1.0], du, s_)[:, 0] for s_ in range(kv1 + 1)]
         rows, res = [], 0.0
         for i in range(len(us)):
-            Y, r = fit1d(t, G[i], Uv, p, [a[i] for a in st], [a[i] for a in en])
+            Y, r = fit1d(t, G[i], Uv, pv, [a[i] for a in st], [a[i] for a in en])
             rows.append(Y)
             res = max(res, r) if du == 0 else res
         return np.array(rows), res
@@ -455,10 +480,10 @@ def fit_surface(ref, p, Uu, Uv, cont, m):
     nv = Y.shape[1]
     Ys = [along_v([0.0], r)[0][0].ravel() for r in range(ku0 + 1)]
     Ye = [along_v([1.0], r)[0][0].ravel() for r in range(ku1 + 1)]
-    X, res_u = fit1d(t, Y.reshape(m, -1), Uu, p, Ys, Ye)
+    X, res_u = fit1d(t, Y.reshape(m, -1), Uu, pu, Ys, Ye)
     X = X.reshape(len(X), nv, 3)
     H = np.concatenate([X, np.ones(X.shape[:2] + (1,))], axis=2)
-    return {"P": H, "Uu": np.asarray(Uu), "Uv": np.asarray(Uv), "pu": p, "pv": p}, res_u, res_v
+    return {"P": H, "Uu": np.asarray(Uu), "Uv": np.asarray(Uv), "pu": pu, "pv": pv}, res_u, res_v
 
 
 def seam_report(net, kmin=0.0, m=21):
@@ -552,7 +577,8 @@ def refit_net(ref, degree, spans_u, spans_v, tol, cont, edge_tol, m=None, surf_e
               knots="ADAPTIVE", breaks=None, grid_only=False, seams=None):
     """Fewest spans (per direction) of the chosen degree with the surface
     within tol and the constrained edges within their checks, or the spans
-    given. Grows the direction that fails until both hold.
+    given. Grows the direction that fails until both hold. degree: one for
+    both directions or (pu, pv).
     knots: UNIFORM keeps even spans; ADAPTIVE moves the knots to where the
     error is (surface and edge checks, each relative to its limit) before
     each extra span, and keeps the best placement it found. breaks: the
@@ -562,7 +588,8 @@ def refit_net(ref, degree, spans_u, spans_v, tol, cont, edge_tol, m=None, surf_e
     grid), so every check samples there. seams: knots kept in every knot
     vector tried, (u list, v list) of (t, multiplicity) (see seam_knots);
     a direction whose spans are set too few for its seams smooths them."""
-    p = int(degree)
+    pd = _degrees(degree)
+    p = max(pd)
     m = m or max(41, 6 * (p + 1))
     t = np.linspace(0, 1, m)
     G = ref(t, t, 0, 0)
@@ -578,27 +605,27 @@ def refit_net(ref, degree, spans_u, spans_v, tol, cont, edge_tol, m=None, surf_e
     for d, fixed in ((0, spans_u), (1, spans_v)):
         if fixed and int(fixed) < len(seams[d]) + 1:
             seams[d] = []
-    fix = lambda U, d: _with_seams(U, p, seams[d])
+    fix = lambda U, d: _with_seams(U, pd[d], seams[d])
 
-    def fit1(B, U):              # unconstrained 1D fit of all rows: error per sample
-        A = _basis(U, p, t)
+    def fit1(B, U, d):           # unconstrained 1D fit of all rows: error per sample
+        A = _basis(U, pd[d], t)
         X = np.linalg.lstsq(A, B, rcond=None)[0]
         return np.linalg.norm((A @ X - B).reshape(m, -1, 3), axis=2).max(axis=1)
 
-    def from_breaks(brk, spans):
+    def from_breaks(brk, spans, d):
         if brk is None or len(brk) != spans - 1:
             return None
-        return _knots(p, brk)
+        return _knots(pd[d], brk)
 
-    def candidates(U, spans, err, brk):
+    def candidates(U, spans, err, brk, d):
         """Knot vectors to try at this span count: the reference's own knots
         when they fit, then the current ones moved to where the error is."""
         out = []
-        Ub = from_breaks(brk, spans)
+        Ub = from_breaks(brk, spans, d)
         if Ub is not None:
             out.append(Ub)
         if spans > 1 and err is not None:
-            out.append(place(U, spans, err))
+            out.append(place(U, spans, err, d))
         return out
 
     def guess(rows, fixed, brk, d):
@@ -606,23 +633,23 @@ def refit_net(ref, degree, spans_u, spans_v, tol, cont, edge_tol, m=None, surf_e
         tolerance, and the knots that got there."""
         B = np.hstack(rows)
         n_s = len(seams[d])
-        lo, hi = (int(fixed), int(fixed)) if fixed else (n_s + 1, max(n_s + 1, m // 2 - p))
+        lo, hi = (int(fixed), int(fixed)) if fixed else (n_s + 1, max(n_s + 1, m // 2 - pd[d]))
         best = None
         for s_ in range(lo, hi + 1):
-            U = fix(_uniform(p, s_), d)
-            e = fit1(B, U)
+            U = fix(_uniform(pd[d], s_), d)
+            e = fit1(B, U, d)
             if adaptive:
                 for _ in range(PLACE_TRIES):
-                    for Uc in candidates(U, s_, e, brk):
+                    for Uc in candidates(U, s_, e, brk, d):
                         Uc = fix(Uc, d)
-                        ec = fit1(B, Uc)
+                        ec = fit1(B, Uc, d)
                         if ec.max() < e.max():
                             U, e = Uc, ec
             if best is None or e.max() < best[2]:
                 best = (s_, U, float(e.max()))
             if e.max() <= 0.5 * tol:
                 return s_, U
-        return best[0], (best[1] if fixed else fix(_uniform(p, best[0]), d))
+        return best[0], (best[1] if fixed else fix(_uniform(pd[d], best[0]), d))
 
     def profiles(net):
         """Error along u and along v, each sample relative to its limit."""
@@ -637,14 +664,14 @@ def refit_net(ref, degree, spans_u, spans_v, tol, cont, edge_tol, m=None, surf_e
                 ev = np.maximum(ev, r)
         return eu, ev
 
-    def place(U, spans, err):
+    def place(U, spans, err, d):
         from .kernel.classa import equidistribute
         ts = t if len(err) == len(t) else tt
-        return _knots(p, equidistribute(ts, err, U, p, spans))
+        return _knots(pd[d], equidistribute(ts, err, U, pd[d], spans))
 
     def run(Uu, Uv):
         Uu, Uv = fix(Uu, 0), fix(Uv, 1)
-        net, res_u, res_v = fit_surface(ref, p, Uu, Uv, cont, m)
+        net, res_u, res_v = fit_surface(ref, pd, Uu, Uv, cont, m)
         dev = surf_err(net)
         errs = side_errors(net, ref, cont, m=edge_m, kmin=kmin)
         score = max([dev / tol] + [max(e["pos"] / edge_tol, e.get("angle", 0.0) / ANGLE_TOL,
@@ -671,10 +698,10 @@ def refit_net(ref, degree, spans_u, spans_v, tol, cont, edge_tol, m=None, surf_e
             tries += 1
             eu, ev = profiles(best_here["net"])
             Uu, Uv = best_here["U"]
-            nUu = Uu if su == 1 else place(Uu, su, eu)
-            nUv = Uv if sv == 1 else place(Uv, sv, ev)
+            nUu = Uu if su == 1 else place(Uu, su, eu, 0)
+            nUv = Uv if sv == 1 else place(Uv, sv, ev, 1)
             if tries == 1:                        # first retry: the reference's knot lines, when they fit
-                Bu, Bv = from_breaks(breaks[0], su), from_breaks(breaks[1], sv)
+                Bu, Bv = from_breaks(breaks[0], su, 0), from_breaks(breaks[1], sv, 1)
                 if Bu is not None or Bv is not None:
                     nUu = Bu if Bu is not None else Uu
                     nUv = Bv if Bv is not None else Uv
@@ -707,13 +734,13 @@ def refit_net(ref, degree, spans_u, spans_v, tol, cont, edge_tol, m=None, surf_e
         if adaptive:
             eu, ev = profiles(best_here["net"])
             if want_u:
-                Uu = from_breaks(breaks[0], su)
-                Uu = place(best_here["U"][0], su, eu) if Uu is None else Uu
+                Uu = from_breaks(breaks[0], su, 0)
+                Uu = place(best_here["U"][0], su, eu, 0) if Uu is None else Uu
             else:
-                Uv = from_breaks(breaks[1], sv)
-                Uv = place(best_here["U"][1], sv, ev) if Uv is None else Uv
+                Uv = from_breaks(breaks[1], sv, 1)
+                Uv = place(best_here["U"][1], sv, ev, 1) if Uv is None else Uv
         else:
-            Uu, Uv = _uniform(p, su), _uniform(p, sv)
+            Uu, Uv = _uniform(pd[0], su), _uniform(pd[1], sv)
         cur = run(Uu, Uv)
         best_here, tries = cur, 0
     su, sv = len(set(np.round(best["U"][0], 12))) - 1, len(set(np.round(best["U"][1], 12))) - 1
