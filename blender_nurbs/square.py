@@ -611,12 +611,22 @@ def corner_fades(sides, ks):
             sd.fade2 = np.minimum(sd.fade2, ramp)
     # eased on request (Loft with rails' Ease Corners): G2 toward both ends of
     # these sides, over the given share -- a source whose curvature runs wild
-    # right at a corner (a spoon's rim) is not chased there
+    # right at a corner (a spoon's rim) is not chased there. Not at a corner
+    # whose other side holds G2 too and agrees with this one (no conflict
+    # either way, e.g. both edges on one surface): that side keeps its three
+    # rows right into the corner, and easing only this one makes them fight
+    partner = {}
+    for ia, ea, ib, eb in corners:
+        partner[(ia, ea)], partner[(ib, eb)] = (ib, eb), (ia, ea)
     for i, frac in EASE_G2.items():
         if frac <= 0 or i >= len(sides) or ks[i] < 2:
             continue
         sd = sides[i]
-        for t in (sd.t, 1.0 - sd.t):
+        for e, t in ((0, sd.t), (-1, 1.0 - sd.t)):
+            j, f = partner[(i, e)]
+            T = sides[j]
+            if ks[j] >= 2 and T.has_surface and not T.free and (i, e) not in limit and (j, f) not in limit:
+                continue
             x = np.clip(t / frac, 0.0, 1.0)
             sd.fade2 = np.minimum(sd.fade2, x * x * (3.0 - 2.0 * x))
     return conflicts
