@@ -230,6 +230,7 @@ for hist in (True, False):
               ip([(u, vc(u)) for u in np.linspace(1, 0, 65)]),
               sm.create_line_segment(tuple(s.evaluate(0, vc(0))), tuple(s.evaluate(0, 0)))]
     cut = store.new_object(ctx, "PipeCut", ext.trim_surface_with_3d_curves_tol(isodetach.copy(s), [4], curves, 1e-6, 0.01))
+    del curves     # consumed by the trim, which may free one (a duplicate seam line): no dangling handles kept
     select([cut], cut)
     r = run(bpy.ops.nproto.unroll, place="BESIDE")
     flat = ctx.active_object
@@ -255,6 +256,7 @@ for hist in (True, False):
     inner = [ip([(0.5 + 0.08 * math.cos(t), 0.5 - 0.15 * math.sin(t)) for t in np.linspace(0, 2 * math.pi, 65)])]
     holed = store.new_object(ctx, "Holed", ext.trim_surface_with_3d_curves_tol(isodetach.copy(s), [4, 1], outer + inner,
                                                                               1e-6, 0.01))
+    del outer, inner   # (as above: the trim frees the second seam line)
     holed.matrix_basis = cone.matrix_basis.copy()
     select([holed], holed)
     r = run(bpy.ops.nproto.unroll, place="BESIDE")

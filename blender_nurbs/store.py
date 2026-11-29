@@ -184,6 +184,14 @@ def transform(target, A):
     if np.any(np.abs(scl) < 1e-12):
         raise ValueError("a zero scale")
     R = L / scl
+    m = np.abs(scl)
+    if m.max() - m.min() <= UNIFORM_SCALE_TOL * m.max():
+        # uniform but for float32 noise (Blender's 1.5 turned is 1.49999997,
+        # 1.50000001, 1.50000001): scale exactly uniformly -- the kernel turns
+        # every analytic curve / surface (lines, cones) into NURBS for a
+        # non-uniform scale, and refuses that while a Python handle is live at
+        # the address of one of them (see moved_copy)
+        scl = np.copysign(np.full(3, float(m.mean())), scl)
     if np.abs(R.T @ R - np.eye(3)).max() > 1e-5:      # (Blender's matrices are float32)
         raise ValueError("a shear can't be applied exactly")
     U, _, Vt = np.linalg.svd(R)
@@ -196,6 +204,34 @@ def transform(target, A):
     if np.abs(loc).max() > 0.0:
         sm.translate(target, tuple(float(x) for x in loc))
     return target
+
+
+UNIFORM_SCALE_TOL = 1e-6   # relative spread of the axis scales still taken as one uniform scale
+
+
+def moved_copy(brep, A):
+    """A copy of the kernel Brep moved by the affine 4x4 A (see transform);
+    brep itself stays as it is.
+
+    A scale the kernel must turn analytic geometry into NURBS for (a non-
+    uniform or mirrored one) is refused while a Python Curve / Surface handle
+    is registered at the address of any geometry it would replace. On a fresh
+    copy no handle can be ours, but pybind11 finds handles by address only: a
+    handle whose geometry the kernel freed -- a curve the trim functions
+    consumed and dropped (a duplicate seam line), still held in a list --
+    matches whatever new curve lands on that memory. Such a copy is kept
+    (so its memory stays taken) and the copy made again, elsewhere."""
+    held = []
+    for _ in range(4):
+        b = brep.copy()
+        try:
+            return transform(b, A)
+        except RuntimeError as exc:
+            if "borrowed Python handle" not in str(exc):
+                raise
+            held.append(b)       # refused before any change; its addresses stay taken
+            err = exc
+    raise err
 
 
 def to_brep(geom):

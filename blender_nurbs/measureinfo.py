@@ -101,8 +101,7 @@ def _scale(obj, M):
 
 
 def _world_brep(obj, M):
-    b = store.get_brep(obj).copy()
-    store.transform(b, M)               # raises on a shear
+    b = store.moved_copy(store.get_brep(obj), M)   # raises on a shear
     return b
 
 
