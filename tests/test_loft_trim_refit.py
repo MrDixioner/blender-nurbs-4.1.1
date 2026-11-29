@@ -63,6 +63,20 @@ d2 = ext.surface_cvs(store.to_brep(g2).faces()[0].surface())
 check("Loft with a rail: light and within the labels", (d2["count_u"], d2["count_v"]) == (d["count_u"], d["count_v"])
       and not features.LOFT_NOTES, f"{d2['count_u']}x{d2['count_v']} {features.LOFT_NOTES}")
 
+# a fixed degree / span count: the uniform nets used to bulge between the rail
+# and the free side (inner rows took zero tangential acceleration across the
+# G2 sides, the free side a polyline copy of the rail); now each is the blend
+for deg, su, sv in ((5, 0, 0), (5, 1, 2), (5, 2, 2), (5, 3, 3), (3, 0, 0)):
+    gf = features.run("loft_rails", inputs, dict(params, lr_degree=deg, lr_spans_u=su, lr_spans_v=sv))
+    inf = loft_rails.LAST_INFO
+    sf = store.to_brep(gf).faces()[0].surface()
+    (c0, c1), (e0, e1) = sf.u_domain(), sf.v_domain()
+    Lf = np.array([[sf.evaluate(a, b) for b in np.linspace(e0, e1, 41)] for a in np.linspace(c0, c1, 9)])
+    devf = max(float(np.min(np.linalg.norm(X - q[:2], axis=1))) for q in Lf.reshape(-1, 3))
+    check(f"degree {deg} spans {su}x{sv}: exact G2, no bulge",
+          inf["angle"] < 0.01 and inf["curv"] < 0.01 and devf < 1e-4,
+          f"{inf['cvs'][0]}x{inf['cvs'][1]} curvature {100 * inf['curv']:.2f} %, deviation {devf:.2e}")
+
 # refit helper: a straight sampled side is one line; a noisy side refuses
 P = np.linspace([0, 0, 0], [1, 2, 0], 30)
 sd = loft_rails.Side(P)

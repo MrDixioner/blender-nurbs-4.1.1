@@ -211,7 +211,7 @@ def _fit_light(P, t0, p, n, ends, iters=25):
     return best
 
 
-def _refit(side, need, tol, ends, max_cvs=14):
+def _refit(side, need, tol, ends, max_cvs=14, degree=0):
     """A side without a layout (a trim edge: the kernel keeps its curve as a
     dense approximation) as the lightest clamped uniform B-spline of degree >=
     need within tol, its ends meeting the G1 / G2 neighbours in `ends` exactly.
@@ -224,8 +224,12 @@ def _refit(side, need, tol, ends, max_cvs=14):
     from .contlabels import TOL_GAP_REL
     length = float(np.sum(np.linalg.norm(np.diff(side.P, axis=0), axis=1)))
     tol = min(tol, REFIT_LABEL * TOL_GAP_REL * length)
-    degs = sorted({d for d in (need, max(3, need), 5) if need <= d <= 7})
-    cands = sorted((p_ + s, p_, s) for p_ in degs for s in range(1, 9) if p_ + s <= max_cvs)
+    if degree:      # a fixed degree: the refit in it too, or the net can't carry it
+        degs = [degree]
+    else:
+        degs = sorted({d for d in (need, max(3, need), 5) if need <= d <= 7})
+    cands = sorted((p_ + s, p_, s) for p_ in degs for s in range(1, 9)
+                   if p_ + s <= max_cvs and p_ + s >= need + 1)
     for n, p_, s in cands:
         r = _fit_light(side.P, side.t, p_, n, ends)
         if r is None or r[0] > tol:
@@ -236,6 +240,7 @@ def _refit(side, need, tol, ends, max_cvs=14):
         out.t = t
         out.degree, out.knots = p_, [float(k) for k in U[p_ + 1:n]]
         out.refit = err
+        out.curve = (C, U, p_)          # the refit itself, for exact copies of the side
         return out
     return None
 
@@ -334,14 +339,14 @@ def build(inputs, p):
     for j, rl in enumerate(rails):
         if rl.knots is None:
             ends = [_cont_at(profs[0], rl.P[0], k_start, tol), _cont_at(profs[-1], rl.P[-1], k_end, tol)]
-            new = _refit(rl, 1 + k_start + k_end, rtol, ends)
+            new = _refit(rl, 1 + k_start + k_end, rtol, ends, degree=int(p.get("lr_degree", 0) or 0))
             if new is not None:
                 rails[j], refit_err = new, max(refit_err, new.refit)
     for k, pr in enumerate(profs):
         if pr.knots is None:
             ends = [_cont_at(rails[0], pr.P[0], k_ra, tol), _cont_at(rails[1], pr.P[-1], k_rb, tol)] \
                 if len(rails) == 2 else [None, None]
-            new = _refit(pr, 1 + k_ra + k_rb, rtol, ends)
+            new = _refit(pr, 1 + k_ra + k_rb, rtol, ends, degree=int(p.get("lr_degree", 0) or 0))
             if new is not None:
                 profs[k], refit_err = new, max(refit_err, new.refit)
 
@@ -393,7 +398,13 @@ def build(inputs, p):
             # rail's shape instead of being pulled flat
             rv = np.interp(rl.t, np.asarray(rhit)[order], np.asarray(v)[order])
             tt = np.linspace(0.0, 1.0, m)
-            Rv = np.array([np.interp(tt, rv, rl.P[:, c]) for c in range(3)]).T
+            if getattr(rl, "curve", None) is not None:
+                # a refit rail: evaluate the curve itself (the samples joined by
+                # straight lines sag between them, and the free side follows them)
+                C_, U_, p_ = rl.curve
+                Rv = geom.interp_matrix(np.clip(np.interp(tt, rv, rl.t), 0.0, 1.0), U_, p_, len(C_)) @ C_
+            else:
+                Rv = np.array([np.interp(tt, rv, rl.P[:, c]) for c in range(3)]).T
             for side, end in ((left, 0), (right, -1)):
                 off = np.array([pr.P[end] - _at(pr, ak) for pr, ak in zip(profs, a)])
                 O = np.array([np.interp(tt, v, off[:, c]) for c in range(3)]).T
