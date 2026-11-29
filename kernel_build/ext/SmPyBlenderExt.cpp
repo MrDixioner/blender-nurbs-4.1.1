@@ -531,18 +531,42 @@ void bind_usd(py::module_& m)
             // a small part; CV editing re-lifts edges from the UV curves). The
             // Brep's own tolerance is set to brepTolerance afterwards, so later
             // operations (stitch, booleans) see the same value as before.
+            //
+            // The kernel consumes what it trims with: it adopts the curves as
+            // edge curves, deletes the ones it drops (a duplicate seam line) and
+            // deletes them all on failure. Python still holds those objects, so
+            // it gets copies: the inputs stay the caller's, valid after the call
+            // (a retry with them is safe) and never alias Brep-owned geometry.
+            // (A Python handle left on deleted geometry is matched by address:
+            // the live-handle check before a NURBS-converting scale refused new
+            // geometry that landed on that memory.)
             if (srf == nullptr || fitTolerance <= 0.0)
                 throw std::invalid_argument("need a surface and a positive fit tolerance");
+            const SmContext& ctx = *SmApiGetOrCreateContext();
             SmTArray<ULONG> loops;
             SmTArray<SmCurve*> carr;
             SmTArray<SmOrientType> orients;
             SmTArray<SmPoint3d> loopPoints;
             for (auto v : curveLoops) loops.Add(v);
-            for (auto* c : curves) { carr.Add(c); orients.Add(SM_OT_SAME); }
-            SmExtent2d domain = srf->GetNaturalUVDomain();
+            SmSurface* srfCopy = nullptr;
+            SmStatus st = srf->Copy(ctx, srfCopy);
+            for (auto* c : curves)
+            {
+                SmCurve* cc = nullptr;
+                if (st == SM_SUCCESS)
+                    st = c == nullptr ? SM_ERR_INVALID_INPUT : c->Copy(ctx, cc);
+                if (cc != nullptr) { carr.Add(cc); orients.Add(SM_OT_SAME); }
+            }
+            if (st != SM_SUCCESS || srfCopy == nullptr)
+            {
+                delete srfCopy;
+                for (ULONG i = 0; i < carr.GetSize(); ++i) delete carr[i];
+                throw std::runtime_error("could not copy the surface or a trim curve");
+            }
+            SmExtent2d domain = srfCopy->GetNaturalUVDomain();
             SmBrep* r = nullptr;
             CHECK_STATUS(SmTrimmingTools::TrimSurfaceWithModelSpaceCurves(
-                *SmApiGetOrCreateContext(), fitTolerance, loops, carr, orients, loopPoints, srf, domain,
+                ctx, fitTolerance, loops, carr, orients, loopPoints, srfCopy, domain,
                 SM_OT_SAME, TRUE, TRUE, TRUE, r));
             if (r != nullptr && brepTolerance > 0.0)
                 r->SetTolerance(brepTolerance);
@@ -550,7 +574,8 @@ void bind_usd(py::module_& m)
         },
         py::return_value_policy::reference, py::arg("surface"), py::arg("curve_loops"), py::arg("curves"),
         py::arg("fit_tolerance"), py::arg("brep_tolerance") = 0.01,
-        "Consumes: surface, curves. Trim a surface with 3D curve loops, UV trim curves within fit_tolerance.");
+        "Trim (copies of) a surface with 3D curve loops, UV trim curves within fit_tolerance. "
+        "The surface and curves passed in are left as they are.");
 
     ext.def("append_brep",
         [](SmBrep* dst, SmBrep* src) {

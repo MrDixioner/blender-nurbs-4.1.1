@@ -217,10 +217,10 @@ def moved_copy(brep, A):
     uniform or mirrored one) is refused while a Python Curve / Surface handle
     is registered at the address of any geometry it would replace. On a fresh
     copy no handle can be ours, but pybind11 finds handles by address only: a
-    handle whose geometry the kernel freed -- a curve the trim functions
-    consumed and dropped (a duplicate seam line), still held in a list --
-    matches whatever new curve lands on that memory. Such a copy is kept
-    (so its memory stays taken) and the copy made again, elsewhere."""
+    handle whose geometry a kernel call consumed and freed, still held in a
+    list (the upstream sm.trim_surface_with_3d_curves drops a duplicate seam
+    line), matches whatever new curve lands on that memory. Such a copy is
+    kept (so its memory stays taken) and the copy made again, elsewhere."""
     held = []
     for _ in range(4):
         b = brep.copy()
