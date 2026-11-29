@@ -300,6 +300,18 @@ def _cat_u(A, B, tol):
     if np.abs(s - s[0]).max() > 1e-9 * abs(s[0]):
         return None                                   # weights not in proportion: not the same row
     HB = HB * s[0]
+    if pu == 1 and HA.shape[0] == 2 and HB.shape[0] == 2:
+        # two straight spans in line (a cylinder's two pieces along its axis):
+        # one span when the joint row is where one line would put it -- the
+        # C0 knot would stay in the surface for nothing (and an Offset of the
+        # trimmed face later fails on it)
+        a, m, z = HA[0], HA[1], HB[1]
+        la = float(np.linalg.norm((m[:, :3] / m[:, 3:]) - (a[:, :3] / a[:, 3:]), axis=1).mean())
+        lb = float(np.linalg.norm((z[:, :3] / z[:, 3:]) - (m[:, :3] / m[:, 3:]), axis=1).mean())
+        if la > 0 and lb > 0:
+            f = la / (la + lb)
+            if np.abs((1 - f) * a + f * z - m).max() <= tol * max(1.0, float(np.abs(m[:, 3]).max())):
+                return np.stack([a, z]), [0.0, 0.0, la + lb, la + lb], KvA, pu, pv
     H = np.concatenate([HA, HB[1:]], axis=0)
     t = KuA[-1]
     U = KuA[:-(pu + 1)] + [t] * pu + [x - KuB[0] + t for x in KuB[pu + 1:-(pu + 1)]] + \
@@ -647,6 +659,7 @@ def _merged_face(body, members, gone_keys):
     if surf is None:
         return None
     segs, loops, runs = [], [], []
+    run_of, loop_of = [], []          # the member each run / closed loop comes from
     for i in members:
         for loop in body.faces[i].boundary_loops():
             ids = []
@@ -658,6 +671,7 @@ def _merged_face(body, members, gone_keys):
                 ids.append(len(segs) - 1)
             if None not in ids:
                 loops.append(ids)
+                loop_of.append(i)
                 continue
             if all(x is None for x in ids):
                 continue
@@ -667,13 +681,33 @@ def _merged_face(body, members, gone_keys):
                 if j is None:
                     if cur:
                         runs.append(cur)
+                        run_of.append(i)
                     cur = []
                 else:
                     cur.append(j)
             if cur:
                 runs.append(cur)
+                run_of.append(i)
     area = sum(body.faces[i].area(1e-6) for i in members)
     chained = _chain_runs(runs, segs, tol)
+    if chained is None and len(members) > 1:
+        # a member whose outline runs the other way round (its surface's
+        # parameters swapped against the others': a Push / Pull wall on an
+        # exact fillet's cylinder): its runs and loops reversed, one member
+        # at a time
+        def rev(ids):
+            out = []
+            for j in reversed(ids):
+                e, fw = segs[j][0], segs[j][1]
+                segs.append(_seg(e, not fw))
+                out.append(len(segs) - 1)
+            return out
+        for flip in members[1:]:
+            runs_f = [rev(r) if m == flip else r for r, m in zip(runs, run_of)]
+            chained = _chain_runs(runs_f, segs, tol)
+            if chained is not None:
+                loops = [rev(lp) if m == flip else lp for lp, m in zip(loops, loop_of)]
+                break
     made = None
     if chained is not None and (loops or chained):
         curve_loops = [[_ecurve(segs[j][0], segs[j][1]) for j in lp] for lp in loops + chained]

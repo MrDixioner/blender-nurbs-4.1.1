@@ -3466,6 +3466,40 @@ def job_replace_face(job):
     return {"faces": body.face_count(), "volume": volume, "how": hows, "lean": lean}
 
 
+PUSH_EPS_TRIES = (1.0, 0.3, 3.0)      # Push / Pull: the prism's start eps, tried in turn
+
+
+def _merge_new_edges(before, after, tol, face=None):
+    """after (a pushed / pulled body) with the edges the push made between two
+    faces on one surface taken out (mergefaces.py, exact): the boolean merges
+    coplanar faces itself, but not always a wall lying on a curved face (an
+    exact fillet's cylinder, its parameter the other way) -- it then stays
+    in two pieces. Candidates: edges not in before, and edges on the moved
+    face's old outline (face, of before) -- a split the user made elsewhere
+    stays; after itself when nothing goes or the merge does not check out
+    (a closed solid of the same volume)."""
+    np = _np()
+    try:
+        import mergefaces
+        old = [np.array(mid(e), float) for e in before.edges()]
+        new = []
+        for e in after.edges():
+            m_ = np.array(mid(e), float)
+            if not old or min(float(np.linalg.norm(m_ - o)) for o in old) > 100.0 * tol or \
+                    (face is not None and float(face.closest_point(tuple(map(float, m_)))[1]) <= 100.0 * tol):
+                new.append([float(x) for x in m_])
+        if not new:
+            return after
+        r, rep = mergefaces.merge(sm, after.copy(), picked=new)
+        if r is None or not r.is_manifold_solid() or not rep.get("removed"):
+            return after
+        if abs(_vol(r) - _vol(after)) > 1e-5 * max(abs(_vol(after)), 1e-30):
+            return after
+        return r
+    except Exception:
+        return after
+
+
 def job_push_pull(job):
     """Push / Pull faces of a closed solid (world space): each face at
     job['face_pts'] moves job['distance'] along its outward normal -- out adds
@@ -3516,24 +3550,36 @@ def job_push_pull(job):
         area = float(sm.face_area(F, 1e-6))
         V = _vol(body)
         change = area * dist
-        try:
-            if flat:
-                tool, kept = _face_prism(F, n, dist, eps, tol)
-            else:
-                tool, kept = _offset_slab(body, p, dist, eps)
-            keep.append((tool, kept))
-            out = sm.boolean(body.copy(), tool.copy(), operation=op)
-            if out is not None and out.face_count():
-                if out.is_manifold_solid() and abs(_vol(out) - V) > 1e-3 * abs(change):
-                    res = (out, "boolean" if flat else "offset")
-            elif dist < 0:
-                raise RuntimeError("nothing left: the push removes the whole body")
-        except RuntimeError as exc:
-            if "nothing left" in str(exc) or not flat:
-                raise
-        except Exception as exc:
-            if not flat:
-                raise RuntimeError(f"the offset face could not be joined to the body ({exc})")
+        # the kernel boolean throws now and then on one exact set-up (a body
+        # with exact rolling-ball fillets: SM_ERR_NULL_POINTER at the prism's
+        # start eps, fine at a third or three times it): a flat face's prism
+        # is tried again from there before the extrude fallback (only when
+        # it threw: a boolean that leaves the body as it was -- a cylinder's
+        # top -- goes on to the extrude as before)
+        for k, mult in enumerate(PUSH_EPS_TRIES if flat else (1.0,)):
+            threw = False
+            try:
+                if flat:
+                    tool, kept = _face_prism(F, n, dist, eps * mult, tol)
+                else:
+                    tool, kept = _offset_slab(body, p, dist, eps)
+                keep.append((tool, kept))
+                out = sm.boolean(body.copy(), tool.copy(), operation=op)
+                if out is not None and out.face_count():
+                    if out.is_manifold_solid() and abs(_vol(out) - V) > 1e-3 * abs(change):
+                        res = (out, "boolean" if flat else "offset")
+                elif dist < 0:
+                    raise RuntimeError("nothing left: the push removes the whole body")
+            except RuntimeError as exc:
+                if "nothing left" in str(exc) or not flat:
+                    raise
+                threw = True
+            except Exception as exc:
+                if not flat:
+                    raise RuntimeError(f"the offset face could not be joined to the body ({exc})")
+                threw = True
+            if res is not None or not threw:
+                break           # retried only when the kernel threw, not when it left the body as it was
         if res is None and flat and dist < 0:
             # pushed in: a box a hair wider than the face, its walls off the
             # neighbours; accepted when it took only the face's column
@@ -3560,6 +3606,10 @@ def job_push_pull(job):
         if res is None:
             raise RuntimeError("the face could not be moved (the boolean failed" +
                                (" and the extruded face does not close into a solid)" if flat and dist > 0 else ")"))
+        if res[1] == "boolean":
+            # (only after the boolean: an extruded face is stitched as before,
+            # its walls left on their own surfaces)
+            res = (_merge_new_edges(body, res[0], tol, F), res[1])
         body, how = res
         hows.append(how)
     volume = _volume(body, 1e-3)               # for the report
@@ -4255,6 +4305,76 @@ def _xf_piece(c, qa, qb):
     return ext.curve_from_cvs(int(d["degree"]), [tuple(q) for q in P], list(d["knots"]), d.get("weights") or None)
 
 
+def _xf_edge_dir(e, q):
+    """Unit tangent of edge e at its end nearest the point q."""
+    np = _np()
+    e0, e1 = e.parameter_range()
+    t = e0 if np.linalg.norm(np.array(e.point_at(e0), float) - q) <= np.linalg.norm(np.array(e.point_at(e1), float) - q) else e1
+    d = np.array(e.tangent_at(t), float)
+    return d / (np.linalg.norm(d) or 1.0)
+
+
+def _xf_curve_x_plane(c, q, n, near):
+    """The point of curve c on the plane through q with normal n, nearest near (Newton along c)."""
+    np = _np()
+    c0, c1 = c.parameter_range()
+    t = _xf_param(c, near)
+    h = 1e-7 * (c1 - c0)
+    for _ in range(40):
+        p = _xf_pt(c, t)
+        g = float(n @ (p - q))
+        dh = h if t + h <= c1 else -h
+        slope = float(n @ ((_xf_pt(c, t + dh) - p) / dh))
+        if abs(slope) <= 1e-14:
+            break
+        dt = -g / slope
+        t = min(max(t + dt, c0), c1)
+        if abs(dt) <= 1e-14 * (c1 - c0):
+            break
+    return _xf_pt(c, t)
+
+
+def _xf_section(f, A, q, n, tol, m=24):
+    """(the section of fillet f in the plane (q, n) from its rail on A to its
+    other rail, that rail's end point): two fillets that continue each other
+    (their edges meet tangentially) meet in this plane exactly -- solving for
+    where the tangent surfaces / rails cross instead is ill-conditioned (a
+    1e-8 surface error moves the crossing ~1e-4)."""
+    np = _np()
+    S = f.S
+    W = f.other(A)
+    (u0, u1), _ = S.u_domain(), S.v_domain()
+    vA, vW = f.v[A], f.v[W]
+    pA = _xf_curve_x_plane(f.rail[A], q, n, q)
+    _, uvs, _ = sm.surface_closest_point(S, tuple(map(float, pA)))
+    u, _ = _uvxy(uvs[0])
+    hu = 1e-7 * (u1 - u0)
+    pts = []
+    for k in range(m + 1):
+        v = vA + (vW - vA) * k / m
+        for _ in range(40):
+            p = np.array(S.evaluate(float(u), float(v)), float)
+            g = float(n @ (p - q))
+            du_ = hu if u + hu <= u1 else -hu
+            slope = float(n @ ((np.array(S.evaluate(float(u + du_), float(v)), float) - p) / du_))
+            if abs(slope) <= 1e-14:
+                break
+            step = -g / slope
+            u = min(max(u + step, u0), u1)
+            if abs(step) <= 1e-14 * (u1 - u0):
+                break
+        p = np.array(S.evaluate(float(u), float(v)), float)
+        if abs(float(n @ (p - q))) > 10.0 * tol:
+            raise RuntimeError("a fillet's section does not reach the plane")
+        pts.append(p)
+    pts[0] = _xf_curve_x_plane(f.rail[A], q, n, pts[0])
+    pts[-1] = _xf_curve_x_plane(f.rail[W], q, n, pts[-1])
+    return _xf_interp(pts), pts[0], pts[-1]
+
+
+TANGENT_JOIN_DEG = 1.0      # two filleted edges meeting closer than this continue each other
+
+
 def _xf_mitre(fi, fj, P, tol, n=24):
     """(mitre curve from P down, end point Q, the fillet whose wall Q is on):
     S_i(u_i, v_i) = S_j(u_j, v_j) traced from P (the fillets' rails cross
@@ -4517,11 +4637,22 @@ def _exact_fillets(b, specs, size, tol):
             A = [g for g in ei.faces() if any(g == h for h in ej.faces())][0]
             Fi, Fj = _XfSide(fil[ei], A), _XfSide(fil[ej], A)
             L = [x for x in es if x not in fil][0]
-            P = _xf_curve_x_curve(Fi.railA, Fj.railA, q_v)
-            M, Q, end_on = _xf_mitre(Fi, Fj, P, tol)
-            if end_on is Fj:
-                Fi, Fj, ei, ej = Fj, Fi, ej, ei
-            R = _xf_curve_x_surface(Fj.railW, Fi.W_ext, q_v, tol)
+            di, dj = _xf_edge_dir(ei, q_v), _xf_edge_dir(ej, q_v)
+            if abs(float(di @ dj)) >= np.cos(np.radians(TANGENT_JOIN_DEG)) and \
+                    abs(fil[ei].r - fil[ej].r) <= 1e-9 * max(fil[ei].r, fil[ej].r):
+                # the two edges continue each other (a box's straight edge
+                # into its corner arc): the fillets meet in the plane across
+                # them at the vertex, exactly
+                nrm = di + (dj if float(di @ dj) > 0 else -dj)
+                nrm /= np.linalg.norm(nrm)
+                M, P, Q = _xf_section(fil[ei], A, q_v, nrm, tol)
+                R, X = Q, []
+            else:
+                P = _xf_curve_x_curve(Fi.railA, Fj.railA, q_v)
+                M, Q, end_on = _xf_mitre(Fi, Fj, P, tol)
+                if end_on is Fj:
+                    Fi, Fj, ei, ej = Fj, Fi, ej, ei
+                R = _xf_curve_x_surface(Fj.railW, Fi.W_ext, q_v, tol)
             if float(np.linalg.norm(Q - R)) ** 2 < Fj.r * tol:
                 R, X = Q, []
             else:
