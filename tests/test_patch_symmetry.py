@@ -2,7 +2,7 @@
 made-up corners of its four-sided base sit in the middle of each side, and
 the net comes out mirror-symmetric:
     blender -b --factory-startup --python tests/test_patch_symmetry.py"""
-import os, sys
+import json, os, sys
 import bpy
 import numpy as np
 
@@ -68,6 +68,22 @@ fr = sorted(float(c1[i] / c1[-1]) % 1.0 for i in i1)
 check("patch, one sharp corner (the drop's tip): the rest about quarter lengths from it, mirror-placed",
       fr[0] < 1e-9 and abs(fr[2] - 0.5) < 0.01 and abs(fr[1] + fr[3] - 1.0) < 0.01 and abs(fr[1] - 0.25) < 0.02,
       [round(f, 3) for f in fr])
+
+# a notch: an arc over the top of a dome closed by three short edges below it,
+# mirror-symmetric (the reported file's loop as sampled, in units of its half
+# width, starting at a corner beside the arc). The arc is half the loop, so
+# the quarter-length probe patch folds over and reads the two corners of one
+# side as reflex: the base took only the other side's corners and the net
+# came out lopsided. Reflex only where the loop's overall plane agrees.
+class _Side:
+    def __init__(self, P): self.P = np.array(P, float)
+with open(os.path.join(ROOT, "tests", "data", "patch_notch_loop.json")) as fh:
+    notch = [_Side(P) for P in json.load(fh)]
+i2 = pt.corners(notch)[0]
+J2 = pt.junctions(notch, None)
+Pn, _ = pt._flat_loop(notch)
+check("patch on a symmetric notch over a dome: the four junctions are the corners (mirror-placed)",
+      sorted(i2) == sorted(J2), [np.round(Pn[i], 3).tolist() for i in sorted(i2)])
 
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)
