@@ -670,5 +670,7 @@ def body_mesh(brep, angle_deg, chord_rel, curv=False, natural=None, stats=None, 
     if curv:
         V = np.vstack(Vs)
         vals = {k: V[:, i].astype(np.float32) for i, k in enumerate(CURV_KINDS)}
-    return (np.vstack(Ps).astype(np.float32), np.vstack(Ns).astype(np.float32),
-            np.vstack(Ts).astype(np.int32), vals)
+    # C order: vstack keeps a face's transposed (Fortran-order) triangles as they
+    # are, and gpu's index buffer refuses them ("ndarray is not C-contiguous")
+    c = lambda A, t: np.ascontiguousarray(np.vstack(A), dtype=t)
+    return c(Ps, np.float32), c(Ns, np.float32), c(Ts, np.int32), vals
