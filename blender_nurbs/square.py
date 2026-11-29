@@ -457,8 +457,17 @@ def _fit_dir(side_rows_fn, ta, tb, p, spans, size, max_spans=12):
 
 
 def _end_deriv(side, end):
-    """d P / d t of a side at t=0 (end 0) or t=1 (end 1), 2nd-order one-sided."""
+    """d P / d t of a side at t=0 (end 0) or t=1 (end 1): a quartic through its
+    first 6 samples (4th order; a quadratic through three left the corner
+    tangent scales ~1e-4 off and the inner CV rows of a straight run with them),
+    a quadratic through three on short sides."""
     P, t = side.P, side.t
+    if len(t) >= 6:
+        idx = np.arange(6) if end == 0 else np.arange(len(t) - 1, len(t) - 7, -1)
+        s = np.asarray(t, float)[idx] - float(t[idx[0]])
+        if np.all(np.abs(np.diff(s)) > 1e-12):
+            Pi = np.asarray(P, float)[idx]
+            return np.array([np.polyfit(s, Pi[:, c], 4)[3] for c in range(3)])
     if end == 0:
         t0, t1, t2, p0, p1, p2 = t[0], t[1], t[2], P[0], P[1], P[2]
     else:
@@ -466,6 +475,38 @@ def _end_deriv(side, end):
     # derivative of the quadratic through 3 (possibly unevenly spaced) samples, at t0
     a, b = (t1 - t0) or 1e-12, (t2 - t0) or 1e-12
     return (p1 - p0) * (b / (a * (b - a))) - (p2 - p0) * (a / (b * (b - a))) if b != a else (p1 - p0) / a
+
+
+def _end_deriv2(side, end, k=6):
+    """d2 P / d t2 of a side at t=0 (end 0) or t=1 (end 1): a quartic through its
+    first k samples (a quadratic through three is off by a step's worth)."""
+    P, t = np.asarray(side.P, float), np.asarray(side.t, float)
+    k = min(k, len(t))
+    if k < 3:
+        return np.zeros(3)
+    idx = np.arange(k) if end == 0 else np.arange(len(t) - 1, len(t) - 1 - k, -1)
+    s = t[idx] - t[idx[0]]
+    deg = min(4, k - 1)
+    return np.array([2.0 * np.polyfit(s, P[idx, c], deg)[deg - 2] for c in range(3)])
+
+
+def _tangential_d2(side, T0, T1):
+    """Cross second derivatives along a G2 side whose neighbour gives only their
+    normal part (its curvature): the tangential part blended along the side
+    between the adjacent boundaries' own second derivatives at the corners,
+    so a patch that continues them (an extrusion, a ruled run) stays exact
+    instead of taking zero tangential acceleration. None when the side has
+    tangential data of its own (an iso edge of its neighbour)."""
+    D2 = np.asarray(side.D2, float)
+    N = np.asarray(side.N, float)
+    N = N / (np.linalg.norm(N, axis=1, keepdims=True) + 1e-30)
+    tang = D2 - np.sum(D2 * N, axis=1, keepdims=True) * N
+    ref = float(np.max(np.linalg.norm(D2, axis=1))) if len(D2) else 0.0
+    if ref > 0 and float(np.max(np.linalg.norm(tang, axis=1))) > 1e-9 * ref:
+        return None
+    t = np.asarray(side.t, float)[:, None]
+    T = (1 - t) * np.asarray(T0, float) + t * np.asarray(T1, float)
+    return T - np.sum(T * N, axis=1, keepdims=True) * N
 
 
 def _corner_scale(side, i, target, L):
@@ -506,10 +547,13 @@ def _agree_corners(fb, ft, fl, fr, nu, nv):
                 rows_u[i][jv(j)] = m
 
 
-def _side_rows(side, k, w, L, U, p):
+def _side_rows(side, k, w, L, U, p, T2=None):
     """Sample rows (boundary first) of one side for continuity order k.
     Clamped start with knots U: C'(0) = p/u1 (P1-P0),
-    C''(0) = p(p-1)/u1 [ (P2-P1)/u2 - (P1-P0)/u1 ]."""
+    C''(0) = p(p-1)/u1 [ (P2-P1)/u2 - (P1-P0)/u1 ].
+    T2: (start, end) second derivatives of the adjacent boundaries at the
+    corners, for the tangential part of the cross second derivative (with
+    corner-matched scales L only)."""
     rows = [side.P]
     if k == 0 or not side.has_surface:
         return rows
@@ -526,6 +570,10 @@ def _side_rows(side, k, w, L, U, p):
     rows.append(P1)
     if k >= 2:
         D2 = (a ** 2) * side.D2
+        if T2 is not None and isinstance(L, tuple) and w == 1.0:
+            tang = _tangential_d2(side, *T2)
+            if tang is not None:
+                D2 = D2 + tang
         P2 = P1 + u2 * (D2 * u1 / (p * (p - 1)) + (P1 - side.P) / u1)
         rows.append(P2)
     return rows
@@ -1315,8 +1363,13 @@ def _build_knots(sides, ks, weights, Uu, p, Uv, q, const_alpha=False):
     Lr = scales(right, -_end_deriv(bottom, 1), -_end_deriv(top, 1), Lu)
     allp = np.vstack([sd.P for sd in sides])
     size = float(np.linalg.norm(np.ptp(allp, axis=0))) or 1.0
+    # corner second derivatives of the adjacent boundaries (G2 sides' tangential part)
+    T2b = (_end_deriv2(left, 0), _end_deriv2(right, 0)) if kb >= 2 and bottom.has_surface else None
+    T2t = (_end_deriv2(left, 1), _end_deriv2(right, 1)) if kt >= 2 and top.has_surface else None
+    T2l = (_end_deriv2(bottom, 0), _end_deriv2(top, 0)) if kl >= 2 and left.has_surface else None
+    T2r = (_end_deriv2(bottom, 1), _end_deriv2(top, 1)) if kr >= 2 and right.has_surface else None
 
-    def rows_of(side, k, w, LL, Uc, dc, Ua, da, na):
+    def rows_of(side, k, w, LL, Uc, dc, Ua, da, na, T2):
         """A side's rows and their fit along it. const_alpha keeps one scale
         (rows in the neighbour's spline space) -- but where the two corners
         ask different scales (boundaries meeting them at different parametric
@@ -1325,21 +1378,21 @@ def _build_knots(sides, ks, weights, Uu, p, Uv, q, const_alpha=False):
         corner, the adjacent sides' rows then disagree at the twist CVs."""
         lc, ll = LL
         if not const_alpha:
-            rows = _side_rows(side, k, w, ll, Uc, dc)
+            rows = _side_rows(side, k, w, ll, Uc, dc, T2)
             return (rows,) + tuple(_fit(rows, Ua, da, na, side.t))
-        rows = _side_rows(side, k, w, lc, Uc, dc)
+        rows = _side_rows(side, k, w, lc, Uc, dc, T2)
         X, res = _fit(rows, Ua, da, na, side.t)
         if k == 0 or not isinstance(ll, tuple) or abs(ll[0] - ll[1]) <= 1e-6 * max(abs(ll[0]), abs(ll[1]), 1e-30):
             return rows, X, res
-        rows2 = _side_rows(side, k, w, ll, Uc, dc)
+        rows2 = _side_rows(side, k, w, ll, Uc, dc, T2)
         X2, res2 = _fit(rows2, Ua, da, na, side.t)
         if max(res2[1:]) <= max(max(res[1:]), 1e-6 * size):
             return rows2, X2, res2
         return rows, X, res
-    rb, fb, res_b = rows_of(bottom, kb, wb, Lb, Uv, q, Uu, p, nu)
-    rt, ft, res_t = rows_of(top, kt, wt, Lt, Uv, q, Uu, p, nu)
-    rl, fl, res_l = rows_of(left, kl, wl, Ll, Uu, p, Uv, q, nv)
-    rr, fr, res_r = rows_of(right, kr, wr, Lr, Uu, p, Uv, q, nv)
+    rb, fb, res_b = rows_of(bottom, kb, wb, Lb, Uv, q, Uu, p, nu, T2b)
+    rt, ft, res_t = rows_of(top, kt, wt, Lt, Uv, q, Uu, p, nu, T2t)
+    rl, fl, res_l = rows_of(left, kl, wl, Ll, Uu, p, Uv, q, nv, T2l)
+    rr, fr, res_r = rows_of(right, kr, wr, Lr, Uu, p, Uv, q, nv, T2r)
     if const_alpha:
         _agree_corners(fb, ft, fl, fr, nu, nv)
     gu, gv = _greville(Uu, p, nu), _greville(Uv, q, nv)
