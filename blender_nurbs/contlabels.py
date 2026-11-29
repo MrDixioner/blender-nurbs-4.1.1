@@ -334,6 +334,10 @@ def _labels(obj, key):
 TOL_GAP_REL = 1e-4      # gap, relative to the edge's length
 TOL_ANGLE = 0.1         # degrees between the normals
 TOL_CURV = 0.05         # normal curvature across the edge, relative to the neighbour's largest
+CURV_FLOOR = 1.0        # ... but at least 1 / edge length: next to a flat neighbour (a plane, a
+                        # straight loft) "relative to the neighbour" is relative to nothing; the
+                        # old floor 0.05 / length turned a curvature error of radius ~70x the edge
+                        # into "G2 35 %" (Square's own check uses 1 / size alike)
 TOL_G3 = 0.05           # curvature rate across the edge, relative to the largest (or curvature / length)
 
 
@@ -474,7 +478,7 @@ def measure(obj, src, ref, cont, n=33, ease=None, skip_near=None, brep=None):
         (rerr_e if zone[k] else rerr).append(abs(r_own - r_t))
         if r_t == r_t:
             rref = max(rref, abs(r_t))
-    curv = (max(kerr) / max(kref, 0.05 / length)) if kerr else 0.0
+    curv = (max(kerr) / max(kref, CURV_FLOOR / length)) if kerr else 0.0
     rscale = max(rref, max(kref, 0.05 / length) / length)
     rate = ((float("nan") if any(x != x for x in rerr) else max(rerr) / rscale)   # nan: no CV net to tell G3 by
             if rerr else 0.0)
@@ -491,7 +495,7 @@ def measure(obj, src, ref, cont, n=33, ease=None, skip_near=None, brep=None):
     parts = [f"gap {gap:.2g}"] + ([f"angle {ang:.2g}°"] if cont >= 1 and sd.has_surface else []) + \
             ([f"curvature {100 * curv:.2g}%"] if cont >= 2 and sd.has_surface else []) + \
             ([f"curvature rate {100 * rate:.2g}%"] if cont >= 3 and sd.has_surface else [])
-    curv_e = (max(kerr_e) / max(kref, 0.05 / length)) if kerr_e else 0.0
+    curv_e = (max(kerr_e) / max(kref, CURV_FLOOR / length)) if kerr_e else 0.0
     eased_off = (cont >= 1 and sd.has_surface and ang_e > TOL_ANGLE) or \
         (cont >= 2 and sd.has_surface and curv_e > TOL_CURV)
     if eased_off and not fails:

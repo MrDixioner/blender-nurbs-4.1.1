@@ -218,5 +218,35 @@ dt, ex = fillet(B, ALL12, 0.4)
 check("every edge of a flat box: the kernel's, closed, no crease", not ex and solid(B) and brep(B).face_count() == 26
       and max_crease(B) < 0.05)
 
+# --- a NURBS Box: its vertical corner edge at r 1, then the top chain across it at
+# r 0.5 (exact: the corner is curved). Where the straight top edge runs into the
+# corner arc the two fillets continue each other: they meet in the plane across
+# the old vertex, so the top face's line ends exactly where its arc starts (the
+# rails' crossing, tangent there, was solved ~1e-4 off: a 0.015 deg kink)
+from blender_nurbs import features
+clear()
+_g = features.run("prim_box", [], {"width": 3.430549383163452, "depth": 3.36645245552063,
+                                   "height": 3.6771132946014404, "degree": 1, "spans_u": 1})
+V = store.new_object(ctx, "NURBS Box", _g)
+_P = np.array([np.array(e.point_at(t)) for e in brep(V).edges() for t in e.parameter_range()])
+_lo, _hi = _P.min(0), _P.max(0)
+def _edge_at(q):
+    return min(range(len(brep(V).edges())), key=lambda k: np.linalg.norm(
+        np.array(brep(V).edges()[k].point_at(sum(brep(V).edges()[k].parameter_range()) / 2)) - q))
+def _ef(qs, r):
+    return bpy.ops.nproto.edge_fillet(inputs=json.dumps([[V.name, f"E{_edge_at(np.array(q))}"] for q in qs]), radius=r)
+_r1 = _ef([(_hi[0], _lo[1], 0.0)], 1.0)
+_c = (_hi[0] - 1.0, _lo[1] + 1.0)
+_r2 = _ef([(_hi[0], 0.3, _hi[2]), (_c[0] + np.cos(np.pi / 4), _c[1] - np.sin(np.pi / 4), _hi[2]), (-0.3, _lo[1], _hi[2])], 0.5)
+_arc = None
+for e in brep(V).edges():
+    t0, t1 = e.parameter_range()
+    a, z = np.array(e.point_at(t0)), np.array(e.point_at(t1))
+    if abs(a[2] - _hi[2]) < 1e-6 and abs(z[2] - _hi[2]) < 1e-6 and np.linalg.norm(a[:2] - z[:2]) < 1.0:
+        _arc = (a, z)
+_off = max(abs(min(_arc[0][0], _arc[1][0]) - _c[0]), abs(max(_arc[0][1], _arc[1][1]) - _c[1])) if _arc else 1.0
+check("box corner: the top face's line meets its corner arc exactly at the tangent point (both ends)",
+      _r1 == _r2 == {'FINISHED'} and solid(V) and _off < 1e-9, f"off by {_off:.2e}")
+
 print("ALL OK" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)
