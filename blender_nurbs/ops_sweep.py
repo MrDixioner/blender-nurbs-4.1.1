@@ -1686,28 +1686,100 @@ class NPROTO_OT_extend(ValueDrag, AskValue, PickMixin, bpy.types.Operator):
         return {'FINISHED'}
 
 
+REFIT_METHODS = [
+    ("AUTO", "Exact if possible", "Cut the surface exactly when the trim runs along its isoparms (no deviation, "
+                                  "original degrees and CVs, continuity kept); otherwise fit"),
+    ("FIT", "Fit", "Always fit a new net into the trim boundary"),
+]
+REFIT_CONT = [("FREE", "Free", "The edge may move within the tolerance"),
+              ("G0", "G0", "Keep the edge on the trim boundary"),
+              ("G1", "G1", "Keep the edge and the original surface's tangent plane across it"),
+              ("G2", "G2", "Keep the edge, the tangent plane and the curvature across it")]
+REFIT_SIDE_NAMES = (("u0", "U start"), ("u1", "U end"), ("v0", "V start"), ("v1", "V end"))
+
+
+def _refit_set_all(self, context):
+    for s_, _ in REFIT_SIDE_NAMES:
+        setattr(self, f"refit_cont_{s_}", self.refit_edges)
+
+
 class NPROTO_OT_refit_trim(bpy.types.Operator):
     """Turn a trimmed four-sided surface into an untrimmed one whose edges are the
-    trim boundary, keeping the original shape (CVs fitted into the boundary)"""
+    trim boundary, keeping the original shape (cut exactly when the trim runs along
+    isoparms, otherwise CVs fitted into the boundary)"""
     bl_idname = "nproto.refit_trim"
     bl_label = "Refit to Trim"
     bl_options = {'REGISTER', 'UNDO'}
 
-    refit_degree: IntProperty(name="Degree", default=3, min=1, max=7)
-    refit_spans_u: IntProperty(name="Spans U", default=0, min=0, max=32, description="0 = auto (fewest within 1e-4 of the size)")
-    refit_spans_v: IntProperty(name="Spans V", default=0, min=0, max=32, description="0 = auto (fewest within 1e-4 of the size)")
+    refit_method: EnumProperty(name="Method", items=REFIT_METHODS, default="AUTO")
+    refit_degree_u: IntProperty(name="Degree U", default=0, min=0, max=7,
+                                description="0 = auto: the original surface's degree along U, at least 3")
+    refit_degree_v: IntProperty(name="Degree V", default=0, min=0, max=7,
+                                description="0 = auto: the original surface's degree along V, at least 3")
+    refit_spans_u: IntProperty(name="Spans U", default=0, min=0, max=32,
+                               description="Pieces between knots along U; 1 = one piece with no inner knot "
+                                           "(no isoparms inside), 0 = the fewest within the tolerance")
+    refit_spans_v: IntProperty(name="Spans V", default=0, min=0, max=32,
+                               description="Pieces between knots along V; 1 = one piece with no inner knot "
+                                           "(no isoparms inside), 0 = the fewest within the tolerance")
+    refit_tolerance: FloatProperty(name="Tolerance", default=0.0, min=0.0, soft_max=0.01, precision=5, unit='LENGTH',
+                                   description="Largest allowed distance from the original surface "
+                                               "(0 = 1e-4 of the size)")
+    refit_edges: EnumProperty(name="Edges", items=REFIT_CONT, default="G1", update=_refit_set_all,
+                              description="What the four edges keep from the original surface. Keeping its "
+                                          "tangents and curvature keeps the continuity it had with neighbours")
+    refit_cont_u0: EnumProperty(name="U start", items=REFIT_CONT, default="G1")
+    refit_cont_u1: EnumProperty(name="U end", items=REFIT_CONT, default="G1")
+    refit_cont_v0: EnumProperty(name="V start", items=REFIT_CONT, default="G1")
+    refit_cont_v1: EnumProperty(name="V end", items=REFIT_CONT, default="G1")
+    refit_per_side: BoolProperty(name="Each Side", default=False, description="Set the edge continuity per side")
+
+    def _params(self):
+        p = {"refit_method": self.refit_method, "refit_degree_u": self.refit_degree_u,
+             "refit_degree_v": self.refit_degree_v, "refit_spans_u": self.refit_spans_u,
+             "refit_spans_v": self.refit_spans_v, "refit_tolerance": self.refit_tolerance}
+        for s_, _ in REFIT_SIDE_NAMES:
+            p[f"refit_cont_{s_}"] = getattr(self, f"refit_cont_{s_}")
+        return p
 
     def draw(self, context):
         from . import refit
         lay = self.layout
-        lay.prop(self, "refit_degree")
-        row = lay.row(align=True)
-        row.prop(self, "refit_spans_u")
-        row.prop(self, "refit_spans_v")
         inf = refit.LAST_INFO
+        lay.row(align=True).prop(self, "refit_method", expand=True)
+        exact = bool(inf) and inf.get("method") == "EXACT"
+        col = lay.column()
+        col.active = not exact
+        row = col.row(align=True)
+        row.prop(self, "refit_degree_u", text="Degree U")
+        row.prop(self, "refit_degree_v", text="Degree V")
+        row = col.row(align=True)
+        row.prop(self, "refit_spans_u", text="Spans U")
+        row.prop(self, "refit_spans_v", text="Spans V")
+        col.label(text="0 = auto · Spans 1 = one piece, no inner isoparms")
+        row = col.row(align=True)
+        row.prop(self, "refit_tolerance")
+        if self.refit_tolerance <= 0 and inf and "tolerance" in inf:
+            row.label(text=f"auto {inf['tolerance']:.1e}")
+        row = col.row(align=True)
+        row.prop(self, "refit_edges", expand=True)
+        row.prop(self, "refit_per_side", text="", icon='MOD_EDGESPLIT')
+        if self.refit_per_side:
+            sub = col.column(align=True)
+            for s_, name in REFIT_SIDE_NAMES:
+                r_ = sub.row(align=True)
+                r_.label(text=name)
+                r_.prop(self, f"refit_cont_{s_}", expand=True)
         if inf:
-            lay.label(text=f"{inf['cvs'][0]} x {inf['cvs'][1]} CVs · spans {inf['spans'][0]} x {inf['spans'][1]} · "
-                           f"deviation {inf['deviation']:.1e}", icon='MESH_GRID')
+            if exact:
+                lay.label(text="Trim runs along isoparms: exact cut", icon='CHECKMARK')
+            lay.label(text=f"{inf['cvs'][0]} x {inf['cvs'][1]} CVs · degree {inf['degree'][0]} x {inf['degree'][1]} · "
+                           f"spans {inf['spans'][0]} x {inf['spans'][1]} · deviation {inf['deviation']:.1e}",
+                      icon='MESH_GRID')
+            if not exact and not inf.get("edges_ok", True):
+                w = inf.get("edge_worst", {})
+                lay.label(text=f"edges off: gap {w.get('pos', 0):.1e} · {w.get('angle', 0):.3f}° · "
+                               f"curvature {100 * w.get('curv', 0):.1f}%", icon='ERROR')
 
     def execute(self, context):
         from . import refit
@@ -1718,7 +1790,7 @@ class NPROTO_OT_refit_trim(bpy.types.Operator):
         if not trimmed:
             self.report({'WARNING'}, "Select a trimmed single surface (four-sided trim boundary)")
             return {'CANCELLED'}
-        p = {"refit_degree": self.refit_degree, "refit_spans_u": self.refit_spans_u, "refit_spans_v": self.refit_spans_v}
+        p = self._params()
         done = []
         for o in trimmed:
             try:
@@ -1726,8 +1798,7 @@ class NPROTO_OT_refit_trim(bpy.types.Operator):
                     features.push_step(o, "refit_trim", [], p)
                     features.rebuild(o, context, force=True)
                 else:
-                    text, info = refit.refit_text(o[store.PROP_BREP], self.refit_degree, self.refit_spans_u,
-                                                  self.refit_spans_v)
+                    text, info = refit.refit_text(o[store.PROP_BREP], **refit.params_args(p))
                     refit.LAST_INFO.clear()
                     refit.LAST_INFO.update(info)
                     store.set_geometry_text(o, text, context, keep_untrimmed=False)

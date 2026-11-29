@@ -30,7 +30,8 @@ STEP_FIELDS = {
     "merge_faces": ["flat_tolerance", "fit_tolerance"],
     "rotate_face": ["angle"],
     "move_face": ["move_x", "move_y", "slide", "turn", "tilt"],
-    "refit_trim": ["refit_degree", "refit_spans_u", "refit_spans_v"],
+    "refit_trim": ["refit_method", "refit_degree_u", "refit_degree_v", "refit_spans_u", "refit_spans_v",
+                   "refit_tolerance", "refit_cont_u0", "refit_cont_u1", "refit_cont_v0", "refit_cont_v1"],
     "merge_patches": ["merge_mode", "merge_tolerance", "merge_degree", "merge_spans_u", "merge_spans_v",
                       "merge_cont_u0", "merge_cont_u1", "merge_cont_v0", "merge_cont_v1", "merge_edge_tolerance",
                       "merge_knots", "merge_seams", "merge_reduce_degree"],
@@ -168,7 +169,14 @@ class NprotoStep(bpy.types.PropertyGroup):
     slide: FloatProperty(name="Along", unit='LENGTH', **_S())
     turn: FloatProperty(name="Turn °", min=-360.0, max=360.0, **_S())
     tilt: FloatProperty(name="Tilt °", min=-360.0, max=360.0, **_S())
-    refit_degree: IntProperty(name="Degree", min=1, max=7, **_S())
+    refit_method: EnumProperty(name="Method", items=[("AUTO", "Exact if possible", ""), ("FIT", "Fit", "")], **_S())
+    refit_degree_u: IntProperty(name="Degree U (0 auto)", min=0, max=7, **_S())
+    refit_degree_v: IntProperty(name="Degree V (0 auto)", min=0, max=7, **_S())
+    refit_tolerance: FloatProperty(name="Tolerance (0 auto)", min=0.0, soft_max=0.01, precision=5, unit='LENGTH', **_S())
+    refit_cont_u0: EnumProperty(name="Edge U start", items=[(k, k.title() if k == "FREE" else k, "") for k in ("FREE", "G0", "G1", "G2")], **_S())
+    refit_cont_u1: EnumProperty(name="Edge U end", items=[(k, k.title() if k == "FREE" else k, "") for k in ("FREE", "G0", "G1", "G2")], **_S())
+    refit_cont_v0: EnumProperty(name="Edge V start", items=[(k, k.title() if k == "FREE" else k, "") for k in ("FREE", "G0", "G1", "G2")], **_S())
+    refit_cont_v1: EnumProperty(name="Edge V end", items=[(k, k.title() if k == "FREE" else k, "") for k in ("FREE", "G0", "G1", "G2")], **_S())
     refit_spans_u: IntProperty(name="Spans U (0 auto)", min=0, max=32, **_S())
     refit_spans_v: IntProperty(name="Spans V (0 auto)", min=0, max=32, **_S())
     merge_mode: EnumProperty(name="Match", items=[("EXACT", "Exact", ""), ("REDUCE", "Reduce", ""), ("REFIT", "Refit", "")], **_S())
@@ -243,6 +251,13 @@ def sync_step(obj, k):
                     pg.flat_tolerance = float(p.get("flat_tolerance", 0.0))
                 elif name == "fit_tolerance":
                     pg.fit_tolerance = float(p.get("fit_tolerance", 0.0))
+                elif name.startswith("refit_"):         # older steps: one refit_degree, no method / edges
+                    from . import refit as _rf
+                    a = _rf.params_args(p)
+                    v = {"refit_method": a["method"], "refit_degree_u": a["degree_u"], "refit_degree_v": a["degree_v"],
+                         "refit_spans_u": a["spans_u"], "refit_spans_v": a["spans_v"],
+                         "refit_tolerance": a["tol"]}.get(name)
+                    setattr(pg, name, a["cont"][name[-2:]] if v is None else v)
                 elif name in CA_DEFAULTS and name not in p:
                     setattr(pg, name, CA_DEFAULTS[name])
                 elif name in p:
