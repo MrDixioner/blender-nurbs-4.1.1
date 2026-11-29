@@ -116,6 +116,135 @@ def _curve_layout(kc):
     return p, [k for k in inner if 1e-9 < k < 1 - 1e-9]
 
 
+# --------------------------------------------------------------------------
+# Light refit of trim edges
+# --------------------------------------------------------------------------
+
+REFIT_REL = 0.25     # a refit trim edge stays within this share of the solver's gap tolerance
+REFIT_LABEL = 0.5    # ... and within this share of the continuity labels' gap tolerance (of its length)
+REFIT_W = 1e4        # weight of the pinned ends and end conditions against the samples
+REFIT_TAN = 0.01     # share of the along-curve distance kept in the tangent-distance rows
+
+
+def _cont_at(side, x, k, tol):
+    """(normal, second fundamental form or None) of side's neighbour surface at
+    its sample nearest x, for a G1 (k = 1) / G2 (k = 2) condition; None when
+    there is no condition, no surface or x is off the side."""
+    if k < 1 or side.free or not side.has_surface or side.N is None:
+        return None
+    t, d = _nearest_t(side, x)
+    if d > tol:
+        return None
+    i = int(np.argmin(np.abs(np.asarray(side.t) - t)))
+    Q = side.Q[i] if (k >= 2 and side.Q is not None) else None
+    return np.asarray(side.N[i], float), Q
+
+
+def _fit_light(P, t0, p, n, ends, iters=25):
+    """Clamped uniform B-spline of degree p with n CVs through samples P: ends
+    pinned, ends[e] = (normal, Q or None) makes that end leave in the normal's
+    plane (G1) with the normal curvature II(C', C') (G2); the parameter is
+    corrected toward the foot points. After the first pass the samples pull
+    only across the curve (tangent distance, with a little along it): plain
+    point distance alternating with foot points crawls (hundreds of passes
+    for a single-span quintic). (max error, CVs, parameter, knots) or None."""
+    U = geom.clamped_uniform_knots(n, p)
+    t = np.clip(np.asarray(t0, float), 0.0, 1.0).copy()
+    t[0], t[-1] = 0.0, 1.0
+    m = len(P)
+    stencils = [square._end_stencil(U, p, e) for e in (False, True)]
+    lines = [(0, 1, 2), (n - 1, n - 2, n - 3)]
+    I3 = np.eye(3)
+    C = None
+    ev = lambda tt: geom.interp_matrix(np.clip(tt, 0.0, 1.0), U, p, n) @ C
+    best = None
+    for it in range(iters):
+        A = geom.interp_matrix(t, U, p, n)
+        if C is None:
+            S = np.broadcast_to(I3, (m, 3, 3))
+        else:
+            h = 1e-6
+            T = ev(t + h) - ev(t - h)
+            T /= np.linalg.norm(T, axis=1, keepdims=True) + 1e-30
+            S = I3[None] - (1.0 - REFIT_TAN) * T[:, :, None] * T[:, None, :]
+        rows = [np.einsum('ij,iab->iajb', A, S).reshape(3 * m, 3 * n)]
+        rhs = [np.einsum('iab,ib->ia', S, P).reshape(-1)]
+
+        def cond(coefs, value):
+            r = np.zeros(3 * n)
+            for j, vec in coefs:
+                r[3 * j:3 * j + 3] += vec
+            s = REFIT_W / (np.linalg.norm(r) or 1.0)
+            rows.append(s * r[None])
+            rhs.append([s * value])
+
+        for e, end in enumerate(ends):
+            ln = lines[e]
+            for c in range(3):
+                cond([(ln[0], I3[c])], P[-1 if e else 0, c])
+            if end is None:
+                continue
+            nrm, Q = end
+            d1, d2 = stencils[e]
+            cond([(ln[r], d1[r] * nrm) for r in range(2)], 0.0)                       # G1
+            if Q is not None and p >= 2 and n >= 3 and C is not None:
+                c1 = sum(d1[r] * C[ln[r]] for r in range(2))
+                cond([(ln[r], d2[r] * nrm) for r in range(3)], float(c1 @ Q @ c1))  # G2
+        M, b = np.vstack(rows), np.concatenate(rhs)
+        C = np.linalg.lstsq(M, b, rcond=None)[0].reshape(n, 3)
+        h = 1e-6
+        for _ in range(3):                     # foot points on the new curve
+            X = ev(t)
+            D1 = (ev(t + h) - ev(t - h)) / (2 * h)
+            D2 = (ev(t + h) - 2 * X + ev(t - h)) / (h * h)
+            r = X - P
+            den = np.sum(D1 * D1, axis=1) + np.sum(r * D2, axis=1)
+            den = np.where(den > 1e-12, den, np.sum(D1 * D1, axis=1) + 1e-30)
+            t = np.clip(t - np.sum(r * D1, axis=1) / den, 0.0, 1.0)
+            t[0], t[-1] = 0.0, 1.0
+        if np.all(np.diff(t) > 0):
+            err = float(np.max(np.linalg.norm(ev(t) - P, axis=1)))
+            if best is None or err < best[0]:
+                best = (err, C.copy(), t.copy(), U)
+            elif err > 0.999 * best[0]:
+                break                          # no longer improving
+    return best
+
+
+def _refit(side, need, tol, ends, max_cvs=14, degree=0):
+    """A side without a layout (a trim edge: the kernel keeps its curve as a
+    dense approximation) as the lightest clamped uniform B-spline of degree >=
+    need within tol, its ends meeting the G1 / G2 neighbours in `ends` exactly.
+    The returned Side lies on that curve and carries its parameter and layout,
+    so the loft can take it as the inputs' own layout (a removed blend comes
+    back as itself). None when no light curve is close enough."""
+    import copy
+    if len(side.P) < 4:
+        return None
+    from .contlabels import TOL_GAP_REL
+    length = float(np.sum(np.linalg.norm(np.diff(side.P, axis=0), axis=1)))
+    tol = min(tol, REFIT_LABEL * TOL_GAP_REL * length)
+    if degree:      # a fixed degree: the refit in it too, or the net can't carry it
+        degs = [degree]
+    else:
+        degs = sorted({d for d in (need, max(3, need), 5) if need <= d <= 7})
+    cands = sorted((p_ + s, p_, s) for p_ in degs for s in range(1, 9)
+                   if p_ + s <= max_cvs and p_ + s >= need + 1)
+    for n, p_, s in cands:
+        r = _fit_light(side.P, side.t, p_, n, ends)
+        if r is None or r[0] > tol:
+            continue
+        err, C, t, U = r
+        out = copy.copy(side)
+        out.P = geom.interp_matrix(t, U, p_, n) @ C
+        out.t = t
+        out.degree, out.knots = p_, [float(k) for k in U[p_ + 1:n]]
+        out.refit = err
+        out.curve = (C, U, p_)          # the refit itself, for exact copies of the side
+        return out
+    return None
+
+
 def chained_side(side, m):
     """One Square Side along a Loft side of one or more pieces end to end
     (features.chain_side): each piece sampled by its share of the length,
@@ -194,6 +323,33 @@ def build(inputs, p):
                 raise RuntimeError(f"rail {j + 1} ({rl.src[0]} {rl.src[1]}) does not end on the "
                                    f"{'first' if end == 0 else 'last'} profile (gap {d:.3g})")
 
+    # trim edges carry no layout: a light refit gives them one, ends meeting
+    # their G1 / G2 neighbours exactly (a dense trim approximation is a little
+    # off G2 there, and the net then bends away from it above the rail)
+    swapped = p.get("rails") is not None and prof_idx and prof_idx[0] != first_prof
+
+    def k_of(key, sd):
+        return CONT[p.get(key, "G0")] if (sd.has_surface and not sd.free) else 0
+    k_start = k_of("lr_end" if swapped else "lr_start", profs[0])
+    k_end = k_of("lr_start" if swapped else "lr_end", profs[-1])
+    k_ra = k_of("lr_ra", rails[0]) if len(rails) == 2 else 0
+    k_rb = k_of("lr_rb", rails[1]) if len(rails) == 2 else 0
+    rtol = REFIT_REL * 1e-3 * size
+    refit_err = 0.0
+    for j, rl in enumerate(rails):
+        if rl.knots is None:
+            ends = [_cont_at(profs[0], rl.P[0], k_start, tol), _cont_at(profs[-1], rl.P[-1], k_end, tol)]
+            new = _refit(rl, 1 + k_start + k_end, rtol, ends, degree=int(p.get("lr_degree", 0) or 0))
+            if new is not None:
+                rails[j], refit_err = new, max(refit_err, new.refit)
+    for k, pr in enumerate(profs):
+        if pr.knots is None:
+            ends = [_cont_at(rails[0], pr.P[0], k_ra, tol), _cont_at(rails[1], pr.P[-1], k_rb, tol)] \
+                if len(rails) == 2 else [None, None]
+            new = _refit(pr, 1 + k_ra + k_rb, rtol, ends, degree=int(p.get("lr_degree", 0) or 0))
+            if new is not None:
+                profs[k], refit_err = new, max(refit_err, new.refit)
+
     # v of every profile: where it meets the rails (mean of both), else chord length
     if len(rails) == 2:
         ha = [_nearest_t(rails[0], pr.P[0])[0] for pr in profs]
@@ -242,7 +398,13 @@ def build(inputs, p):
             # rail's shape instead of being pulled flat
             rv = np.interp(rl.t, np.asarray(rhit)[order], np.asarray(v)[order])
             tt = np.linspace(0.0, 1.0, m)
-            Rv = np.array([np.interp(tt, rv, rl.P[:, c]) for c in range(3)]).T
+            if getattr(rl, "curve", None) is not None:
+                # a refit rail: evaluate the curve itself (the samples joined by
+                # straight lines sag between them, and the free side follows them)
+                C_, U_, p_ = rl.curve
+                Rv = geom.interp_matrix(np.clip(np.interp(tt, rv, rl.t), 0.0, 1.0), U_, p_, len(C_)) @ C_
+            else:
+                Rv = np.array([np.interp(tt, rv, rl.P[:, c]) for c in range(3)]).T
             for side, end in ((left, 0), (right, -1)):
                 off = np.array([pr.P[end] - _at(pr, ak) for pr, ak in zip(profs, a)])
                 O = np.array([np.interp(tt, v, off[:, c]) for c in range(3)]).T
@@ -285,6 +447,10 @@ def build(inputs, p):
         square.EXTRA_G0[:] = []
         square.EASE_G2.clear()
         square.FAIR_REF = fair_ref
+    if refit_err:
+        # the gaps were measured to the refit curves: bound them to the inputs
+        info["gap"] = float(info.get("gap", 0.0)) + refit_err
+        info["refit"] = refit_err
     info["edge_sides"] = {n: bool(sd.has_surface and not sd.free) for n, sd in zip(names, sides)}
     info["profiles"] = len(profs)
     info["rails"] = len(rails)
