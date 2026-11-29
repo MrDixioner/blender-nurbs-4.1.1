@@ -331,7 +331,10 @@ def _matched_layout(sides, ks, inner, guide):
                 j = int(np.argmax(np.diff(pts)))
                 interior = sorted(interior + [0.5 * (pts[j] + pts[j + 1])])
         else:
-            if any(sd is None or sd.knots is None or sd.degree is None for sd in group):
+            # a side with no layout of its own (a trim edge, a rational arc)
+            # is fitted on the other side's, as Square does; none at all: no layout
+            group = [sd for sd in group if sd is not None and sd.knots is not None and sd.degree is not None]
+            if not group:
                 return None
             deg = max(max(sd.degree for sd in group), need)
             if deg > 7:

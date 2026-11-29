@@ -284,12 +284,16 @@ def sample_side(obj, ref, m, brep=None, M=None):
     else:
         natural_dir = "u" if ref in ("U0", "U1") else "v"
     t_norm = (np.asarray(tt) - tt[0]) / ((tt[-1] - tt[0]) or 1.0)
+    # edge tangents, second order at the ends too: a one-sided chord there is
+    # half a sample step off (~1 deg on a quarter arc of 48 samples) and turns
+    # B at the corners -- rows the patch's knots can't follow
+    Tall = np.gradient(Pw, t_norm, axis=0, edge_order=2) if len(Pw) >= 3 else np.gradient(Pw, axis=0)
     for i, ((u, v), pl) in enumerate(zip(uv, Pl)):
         su, sv, suu, suv, svv = _second(surf, u, v)
         Su, Sv, Suu, Suv, Svv = (R @ x for x in (su, sv, suu, suv, svv))
         n = np.cross(Su, Sv)
         n /= np.linalg.norm(n) or 1.0
-        T = Pw[min(i + 1, m - 1)] - Pw[max(i - 1, 0)]
+        T = np.array(Tall[i], float)
         T /= np.linalg.norm(T) or 1.0
         b = np.cross(n, T)
         b /= np.linalg.norm(b) or 1.0
@@ -471,6 +475,35 @@ def _corner_scale(side, i, target, L):
     b = side.B[i]
     a = float(target @ b) / max(float(b @ b), 1e-30)
     return a if a > 1e-9 * L else L
+
+
+def _agree_corners(fb, ft, fl, fr, nu, nv):
+    """Make two sides' CV rows agree in the corner blocks they share (in
+    place). fb / ft: rows along u of the bottom / top side (boundary first),
+    fl / fr: rows along v of the left / right side. Each side's rows set the
+    corner block their own way (a straight loft's G2 rows on one line, the
+    corner arc meeting them bending): the boundary CVs come from the boundary
+    rows, the twist CVs (claimed by both sides' cross rows) are their mean."""
+    for rows_v, rows_u, iu, jv in ((fb, fl, lambda i: i, lambda j: j), (fb, fr, lambda i: nu - 1 - i, lambda j: j),
+                                   (ft, fl, lambda i: i, lambda j: nv - 1 - j),
+                                   (ft, fr, lambda i: nu - 1 - i, lambda j: nv - 1 - j)):
+        # rows_v[j][iu(i)] and rows_u[i][jv(j)] are the same CV (i, j) of the corner
+        ni, nj = len(rows_u), len(rows_v)
+        if ni < 2 or nj < 2:
+            continue
+        for i in range(ni):
+            for j in range(nj):
+                if i == 0 and j == 0:
+                    continue
+                a, b = rows_v[j][iu(i)], rows_u[i][jv(j)]
+                if j == 0:
+                    m = a                     # the bottom / top boundary
+                elif i == 0:
+                    m = b                     # the left / right boundary
+                else:
+                    m = 0.5 * (a + b)
+                rows_v[j][iu(i)] = m
+                rows_u[i][jv(j)] = m
 
 
 def _side_rows(side, k, w, L, U, p):
@@ -982,7 +1015,9 @@ PREF_NATURAL = True
 W_G0, W_G1, W_G2, W_PREF1, W_PREF2, W_FILL = 1e3, 1e3, 1e2, 0.1, 0.03, 1e-3
 W_FAIR, FAIR_REF = 1.0, "x0"   # net fairness vs the boolean-sum net (stops inner rows crossing; exact cases stay exact)
                                 # FAIR_REF "zero": even spacing; a number: that share of the boolean-sum net's bending
-FAIR_STEPS = (1.0, 10.0, 100.0, 1e3, 1e4, 1e5)   # fairness raised until the net is clean
+FAIR_STEPS = (1.0, 10.0, 20.0, 50.0, 100.0, 1e3, 1e4, 1e5)   # fairness raised until the net is clean
+# (20 / 50: the lightest clean net often sits between 10 and 100 -- a box
+# corner's 6 x 6 is clean at 20, G1 0.05 deg; at 100 it is 0.12 deg)
 NET_EXT_MAX = 1.5                         # CV net extent vs the boundary's, above = blown up
 
 
@@ -1268,25 +1303,45 @@ def _build_knots(sides, ks, weights, Uu, p, Uv, q, const_alpha=False):
     # corner-compatible cross scales (exact reparameterisations of each neighbour):
     # the patch's cross derivative at a corner equals the adjacent boundary's derivative
     def scales(side, start_target, end_target, L):
+        """(constant scale, corner-exact linear scales) of a side."""
         if not side.has_surface:
-            return L
+            return L, L
         a0, a1 = _corner_scale(side, 0, start_target, L), _corner_scale(side, -1, end_target, L)
-        if const_alpha:
-            nz = [a for a in (a0, a1) if a > 0]
-            return float(np.mean(nz)) if nz else L
-        return (a0, a1)
+        nz = [a for a in (a0, a1) if a > 0]
+        return (float(np.mean(nz)) if nz else L), (a0, a1)
     Lb = scales(bottom, _end_deriv(left, 0), _end_deriv(right, 0), Lv)
     Lt = scales(top, -_end_deriv(left, 1), -_end_deriv(right, 1), Lv)
     Ll = scales(left, _end_deriv(bottom, 0), _end_deriv(top, 0), Lu)
     Lr = scales(right, -_end_deriv(bottom, 1), -_end_deriv(top, 1), Lu)
     allp = np.vstack([sd.P for sd in sides])
     size = float(np.linalg.norm(np.ptp(allp, axis=0))) or 1.0
-    rb, rt = _side_rows(bottom, kb, wb, Lb, Uv, q), _side_rows(top, kt, wt, Lt, Uv, q)
-    rl, rr = _side_rows(left, kl, wl, Ll, Uu, p), _side_rows(right, kr, wr, Lr, Uu, p)
-    fb, res_b = _fit(rb, Uu, p, nu, bottom.t)
-    ft, res_t = _fit(rt, Uu, p, nu, top.t)
-    fl, res_l = _fit(rl, Uv, q, nv, left.t)
-    fr, res_r = _fit(rr, Uv, q, nv, right.t)
+
+    def rows_of(side, k, w, LL, Uc, dc, Ua, da, na):
+        """A side's rows and their fit along it. const_alpha keeps one scale
+        (rows in the neighbour's spline space) -- but where the two corners
+        ask different scales (boundaries meeting them at different parametric
+        speeds: a box's corner arc vs the opposite edge) the linear scale is
+        taken when its rows fit as well: the constant one meets neither
+        corner, the adjacent sides' rows then disagree at the twist CVs."""
+        lc, ll = LL
+        if not const_alpha:
+            rows = _side_rows(side, k, w, ll, Uc, dc)
+            return (rows,) + tuple(_fit(rows, Ua, da, na, side.t))
+        rows = _side_rows(side, k, w, lc, Uc, dc)
+        X, res = _fit(rows, Ua, da, na, side.t)
+        if k == 0 or not isinstance(ll, tuple) or abs(ll[0] - ll[1]) <= 1e-6 * max(abs(ll[0]), abs(ll[1]), 1e-30):
+            return rows, X, res
+        rows2 = _side_rows(side, k, w, ll, Uc, dc)
+        X2, res2 = _fit(rows2, Ua, da, na, side.t)
+        if max(res2[1:]) <= max(max(res[1:]), 1e-6 * size):
+            return rows2, X2, res2
+        return rows, X, res
+    rb, fb, res_b = rows_of(bottom, kb, wb, Lb, Uv, q, Uu, p, nu)
+    rt, ft, res_t = rows_of(top, kt, wt, Lt, Uv, q, Uu, p, nu)
+    rl, fl, res_l = rows_of(left, kl, wl, Ll, Uu, p, Uv, q, nv)
+    rr, fr, res_r = rows_of(right, kr, wr, Lr, Uu, p, Uv, q, nv)
+    if const_alpha:
+        _agree_corners(fb, ft, fl, fr, nu, nv)
     gu, gv = _greville(Uu, p, nu), _greville(Uv, q, nv)
     LV = _blend_grid(fb, ft, nv, gv).transpose(1, 0, 2)      # (nu, nv, 3)
     LU = _blend_grid(fl, fr, nu, gu)                         # (nu, nv, 3)
