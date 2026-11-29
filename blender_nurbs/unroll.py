@@ -635,8 +635,7 @@ def _summary(flats):
 
 
 def unroll_object(obj, place, relax):
-    b = store.get_brep(obj).copy()
-    store.transform(b, np.array(geom.world_matrix(obj), float))
+    b = store.moved_copy(store.get_brep(obj), np.array(geom.world_matrix(obj), float))
     return unroll_brep(b, place, relax)
 
 
@@ -733,8 +732,7 @@ class NPROTO_OT_unroll(bpy.types.Operator):
 
 
 def _world(obj):
-    b = store.get_brep(obj).copy()
-    return store.transform(b, np.array(geom.world_matrix(obj), float))
+    return store.moved_copy(store.get_brep(obj), np.array(geom.world_matrix(obj), float))
 
 
 classes = (NPROTO_OT_unroll,)

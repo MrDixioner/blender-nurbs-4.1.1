@@ -48,8 +48,7 @@ def _unit(v):
 
 
 def world_brep(obj):
-    b = store.get_brep(obj).copy()
-    return store.transform(b, np.array(geom.world_matrix(obj), float))
+    return store.moved_copy(store.get_brep(obj), np.array(geom.world_matrix(obj), float))
 
 
 def brep_size(b):
