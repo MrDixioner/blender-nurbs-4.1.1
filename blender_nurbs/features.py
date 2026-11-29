@@ -1557,6 +1557,24 @@ def _side_end(side, end, m=65):
     return P[i], n, t
 
 
+def _g2_rail_agrees(side, e, rail_ends, L):
+    """True when the rail meeting this profile end holds G2 and its surface's
+    normal there is the profile's (within square.CORNER_G1_DEG, the rail in
+    that tangent plane): a corner both sides hold G2 at, not eased."""
+    from .square import CORNER_G1_DEG
+    try:
+        P, n, _ = _side_end(side, e)
+    except Exception:
+        return False
+    if n is None or not rail_ends:
+        return False
+    (Q, m, t), rc = min(rail_ends, key=lambda x: float(np.linalg.norm(x[0][0] - P)))
+    if rc != "G2" or m is None or np.linalg.norm(Q - P) > 1e-3 * L:
+        return False
+    s = np.sin(np.radians(CORNER_G1_DEG))
+    return abs(float(n @ m)) >= np.cos(np.radians(CORNER_G1_DEG)) and abs(float(t @ n)) <= s
+
+
 def loft_rail_eases(inputs, p):
     """{(object name, ref): ease zones} of a loft with two rails' profiles:
     a G2 profile eased toward both rails by Ease Corners, and every G1 / G2
@@ -1587,9 +1605,13 @@ def loft_rail_eases(inputs, p):
     for side, cont in ((profs[0], p.get("cont_a", "G0")), (profs[-1], p.get("cont_b", "G0"))):
         if cont not in ("G1", "G2"):
             continue
-        if cont == "G2" and frac > 0:
-            add(ease_zones(side, frac))
         L = sum(_piece_lengths(chain_side(side))) or 1.0
+        if cont == "G2" and frac > 0:
+            # as square.corner_fades: not toward a G2 rail whose surface shares
+            # the tangent plane there (the solver doesn't ease those corners)
+            ends = tuple(e for e in (0, 1) if not _g2_rail_agrees(side, e, rail_ends, L))
+            if ends:
+                add(ease_zones(side, frac, ends=ends))
         for e in (0, 1):
             try:
                 P, n, _ = _side_end(side, e)
