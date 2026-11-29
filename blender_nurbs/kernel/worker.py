@@ -8686,14 +8686,14 @@ def _shrink_planes(b, pick=None):
     the sharp face's plane. b itself if nothing changes or the result is not
     the same body (open edges, solidity or area changed)."""
     faces = b.faces()
-    srfs, n = [], 0
-    for f in faces:
-        t = _tight_plane(f) if pick is None or pick(f) else None
-        n += t is not None
-        srfs.append(t if t is not None else f.surface())
-    if not n:
+    tight = [_tight_plane(f) if pick is None or pick(f) else None for f in faces]
+    if not any(t is not None for t in tight):
         return b
     out = b.copy()
+    # a face left as it is keeps the copy's own surface (setting a face's own
+    # surface changes nothing); b's would be shared by the two bodies, and the
+    # copy's old one deleted
+    srfs = [t if t is not None else f.surface() for t, f in zip(tight, out.faces())]
     try:
         ext.replace_face_surfaces_keep_uv(out, srfs)
         same = _open_edges(out) == _open_edges(b) and bool(out.is_manifold_solid()) == bool(b.is_manifold_solid()) \
