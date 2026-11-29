@@ -233,6 +233,44 @@ def _grid_index(edge, nu, nv):
 
 
 STRICT = 1000.0      # weight of the exact G1 / G2 conditions against the soft shape terms
+FADE_FROM = 3        # levels this high fade out at corners held by a lower-level edge
+
+
+def _corner_fade(edge, level, work, nu, nv, Ue, q, n_e, m):
+    """(m,) weights of an edge's level conditions along it: 1, except next to a
+    corner whose CVs on this level's row belong to another edge's lower rows
+    (set before, fixed here). There the condition asks for a shape those CVs
+    can't give (G3 against a G1 / G2 side: the side's own boundary curve fixes
+    the cross third derivative at the corner), and the least squares throws
+    the next free CV far out. The weight ramps 0 -> 1 over the spans that
+    touch those CVs plus one more."""
+    w = np.ones(m)
+    if level < FADE_FROM:
+        return w
+    ix = _grid_index(edge, nu, nv)
+    held = set()
+    for other, c in work:
+        if other == edge:
+            continue
+        jx = _grid_index(other, nu, nv)
+        n_o = nv if other in ("U0", "U1") else nu
+        held.update(jx(a, e) for a in range(min(c, level - 1) + 1) for e in range(n_o))
+    ts = np.linspace(Ue[q], Ue[-q - 1], m)
+    for side in (0, 1):
+        k = 0
+        while k < n_e and ix(level, k if side == 0 else n_e - 1 - k) in held:
+            k += 1
+        if not k:
+            continue
+        span = min(q + k + 1, len(Ue) - q - 1)        # CV k-1 is in the basis up to Ue[q + k]
+        if side == 0:
+            s = (ts - Ue[q]) / max(Ue[span] - Ue[q], 1e-30)
+        else:
+            j = len(Ue) - 1 - span
+            s = (Ue[-q - 1] - ts) / max(Ue[-q - 1] - Ue[j], 1e-30)
+        s = np.clip(s, 0.0, 1.0)
+        w = np.minimum(w, s * s * (3.0 - 2.0 * s))
+    return w
 
 
 def solve_joint(G, Uu, Uv, du, dv, work, sides, modes, tangent=1.0, iters=4, lam=1e-4):
@@ -279,9 +317,12 @@ def solve_joint(G, Uu, Uv, du, dv, work, sides, modes, tangent=1.0, iters=4, lam
                 free.update(ix(level, e) for e in range(n_e))
                 for C, y, nrm in conds:
                     m = len(y)
+                    fade = _corner_fade(edge, level, work, nu, nv, Ue, q, n_e, m)
                     A = np.zeros((m, ncv))
                     for a, Ca in C.items():
                         A[:, [ix(a, e) for e in range(n_e)]] += Ca
+                    A *= fade[:, None]
+                    y = y * (fade[:, None] if y.ndim == 2 else fade)
                     if nrm is None:
                         w = 1.0 / np.sqrt(m)
                         for d in range(3):
