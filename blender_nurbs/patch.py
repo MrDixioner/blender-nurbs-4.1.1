@@ -600,6 +600,13 @@ def corners(sides, max_cand=8, min_turn=25.0, fixed=None):
     # signed: an inward (reflex) corner can't be a corner of the base square
     # (a 90 degree corner of the domain can't open up to 270 degrees)
     tr = np.degrees(_signed_turning(P, _probe_normals(P, cum)))
+    # the probe patch can fold over on a strongly curved opening (its quarter
+    # points depend on where the loop starts: two on one side), and the convex
+    # corners of a whole half then read as reflex -- one side of a symmetric
+    # opening loses its corners. Reflex only where the plane the loop faces
+    # overall (Newell) agrees; that plane is meaningless on loops that wrap
+    # round a solid, but there it only keeps what the probe reads as convex
+    tr = np.where(tr < 0, np.where(np.degrees(_signed_turning(P, _newell_normals(P))) < 0, tr, -tr), tr)
     near = 0.03 * cum[-1]
     cand = list(fixed)
     for i in np.argsort(-tr):
@@ -706,6 +713,15 @@ def _consistent(P, Nn):
     if float(np.sum(_signed_turning(P, Nn))) < 0:
         Nn = -Nn
     return Nn
+
+
+def _newell_normals(P):
+    """The loop's area normal (Newell), at every loop point, oriented so the
+    loop turns positively about it overall."""
+    n = np.sum(np.cross(P, np.roll(P, -1, axis=0)), axis=0)
+    n = n / (np.linalg.norm(n) or 1.0)
+    N = np.tile(n, (len(P), 1))
+    return -N if float(np.sum(_signed_turning(P, N))) < 0 else N
 
 
 def _probe_normals(P, cum):
