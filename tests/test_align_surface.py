@@ -495,4 +495,24 @@ if os.path.exists(user):
         d = np.abs(after - before).max() if after.shape == before.shape else np.inf
         check(f"user file: {o.name} rebuilds to itself", d < 1e-5, d)
 
+# ------------------------------------------------- the user's file: Surface Align G3 next to G1 sides stays put
+user_sa = os.path.join(ROOT, "Blend Files", "surface align boundary fill.blend")
+if os.path.exists(user_sa):
+    bpy.ops.wm.open_mainfile(filepath=user_sa)
+    from blender_nurbs import salign
+    o, ex = bpy.data.objects["Boundary"], bpy.data.objects["Extrude"]
+    base = features.base_text(o)
+    def _cvs(t):
+        d = ext.surface_cvs(store.brep_from_text(t).faces()[0].surface())
+        return np.array(d["points"]).reshape(d["count_u"], d["count_v"], 3)
+    B0 = _cvs(base)
+    size = np.ptp(B0.reshape(-1, 3), axis=0).max()
+    for side, mid in (("G1", "G3"), ("G3", "G2")):
+        rep = []
+        t = salign.align_text(o, base, [("V1", (ex, "E3"), side), ("U0", (ex, "E4"), mid), ("V0", (ex, "E5"), side)], report=rep)
+        move = np.linalg.norm(_cvs(t) - B0, axis=2).max() / size
+        # before: a CV next to the corners moved 0.37 (G1 / G3) and 0.15 (G3 / G2) of the size
+        check(f"user file: Surface Align sides {side}, middle {mid} -- no CV thrown out at the corners",
+              move < 0.14 and all("gap" in r for r in rep), f"{move:.3f} {rep}")
+
 print("ALL PASS" if ok else "SOME FAILED")

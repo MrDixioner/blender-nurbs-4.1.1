@@ -4485,6 +4485,12 @@ _lab = _cl.labels(g3SA)
 check("surface align G3: one edge -- curvature rate within 1% (it was 40%); its label shows G3 and holds",
       r == {'FINISHED'} and _b["rate"] > 0.1 and _a["gap"] < 1e-4 and _a["curv"] < 0.01 and _a["rate"] < 0.01
       and len(_lab) == 1 and _lab[0]["value"] == "G3" and _lab[0]["check"]["ok"], f"{_b} -> {_a} {_lab and _lab[0]['check']}")
+# a G3 edge meeting a G1 side: its row 3 starts in the side's fixed rows, so its conditions fade out there
+_Ue = [0.0] * 4 + list(np.linspace(0, 1, 11)[1:-1]) + [1.0] * 4
+_w = _sa._corner_fade("U0", 3, [("V0", 1), ("U0", 3)], 7, 13, _Ue, 3, 13, 101)
+_w2 = _sa._corner_fade("U0", 2, [("V0", 1), ("U0", 3)], 7, 13, _Ue, 3, 13, 101)
+check("surface align G3: conditions fade at a corner held by a G1 side (none at the free end, none below G3)",
+      _w[0] == 0 and _w[30] == 1 and _w[-1] == 1 and np.all(np.diff(_w[:30]) >= 0) and np.all(_w2 == 1), f"{_w[:30:3]}")
 
 # Loft G3: between natural edges exact on the inputs' layout (the same, or two raised to one), degree 7 across;
 # G3 / G0 and G2 / G3 mixes hold what they ask for, and no more
