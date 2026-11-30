@@ -7232,6 +7232,61 @@ def job_edge_fillet(job):
     return out
 
 
+class _EdgeMatch:
+    """The edge (of a pool) whose curve passes nearest a point: distances by the
+    kernel's closest point, checked against a 33-point polyline (a projection
+    that stops at a far local minimum is caught); edges whose bounding box is
+    farther than the best two found are skipped. Equally near edges (the point
+    where they meet) go by the nearer middle."""
+
+    def __init__(self, edges, mids, pool, size):
+        np = _np()
+        self.edges, self.mids, self.pool, self.size = edges, mids, list(pool), size
+        self.box = {}
+        for k in self.pool:
+            try:
+                lo, hi = (np.array(v, float) for v in edges[k].bounding_box())
+            except Exception:
+                lo, hi = np.full(3, -np.inf), np.full(3, np.inf)
+            self.box[k] = (lo, hi)
+        self.polys = {}
+
+    def curve_dist(self, k, q):
+        np = _np()
+        if k not in self.polys:
+            self.polys[k] = np.array(_edge_poly(self.edges[k], 33), float).reshape(-1, 3)
+        P = self.polys[k]
+        if len(P) < 2:
+            d = float(np.linalg.norm(self.mids[k] - q))
+        else:
+            a, ab = P[:-1], P[1:] - P[:-1]
+            t = np.clip(((q - a) * ab).sum(axis=1) / np.maximum((ab * ab).sum(axis=1), 1e-300), 0.0, 1.0)
+            d = float(np.linalg.norm(a + t[:, None] * ab - q, axis=1).min())
+        try:
+            d = min(d, float(self.edges[k].closest_point(tuple(float(x) for x in q))[2]))
+        except Exception:
+            pass
+        return d
+
+    def nearest(self, q):
+        """(index, distance, distance of the next nearest edge)."""
+        np = _np()
+        lb = sorted((float(np.linalg.norm(np.maximum(np.maximum(lo - q, q - hi), 0.0))), k)
+                    for k, (lo, hi) in ((k, self.box[k]) for k in self.pool))
+        got = []
+        for b, k in lb:
+            if len(got) >= 2 and b > sorted(got)[1][0]:
+                break
+            got.append((self.curve_dist(k, q), k))
+        got.sort()
+        tie = 1e-5 * self.size
+        near = [k for d, k in got if d <= got[0][0] + tie]
+        i = min(near, key=lambda k: float(np.linalg.norm(self.mids[k] - q)))
+        di = next(d for d, k in got if k == i)
+        rest = [d for d, k in got if k != i]
+        return i, di, (min(rest) if rest else float("inf"))
+
+
 def _edge_fillet_job(job):
     np = _np()
     b = world_brep(job, "target")
@@ -7249,29 +7304,14 @@ def _edge_fillet_job(job):
     shared_idx = [i for i, e in enumerate(edges) if len(e.faces()) == 2]
     picked = []
     size = float(np.linalg.norm(hi - lo)) or 1.0
-    polys = {}
-
-    def off_curve(k, q):           # how far q lies from edge k itself (not from its middle)
-        if k not in polys:
-            polys[k] = np.array(_edge_poly(edges[k], 33), float).reshape(-1, 3)
-        P = polys[k]
-        if len(P) < 2:
-            return float(np.linalg.norm(mids[k] - q))
-        a, ab = P[:-1], P[1:] - P[:-1]
-        t = np.clip(((q - a) * ab).sum(axis=1) / np.maximum((ab * ab).sum(axis=1), 1e-300), 0.0, 1.0)
-        return float(np.linalg.norm(a + t[:, None] * ab - q, axis=1).min())
-
+    match = _EdgeMatch(edges, mids, shared_idx, size) if job.get("loose") and shared_idx else None
     for m in job["edge_mids"]:
         d = np.linalg.norm(mids - np.array(m), axis=1)
-        if job.get("loose") and shared_idx:   # history rebuild: nearest edge that CAN be filleted
-            i = min(shared_idx, key=lambda k: d[k])
-            # how it matched: off the edge it took, and off the nearest other edge (by their curves:
-            # an earlier step that only lengthens the edge moves its middle, not the edge)
-            q = np.array(m, float)
-            near = sorted(shared_idx, key=lambda k: d[k])[:8]
-            others = [off_curve(k, q) for k in near if k != i]
-            rec = job.setdefault("_pick_far", [])
-            rec.append([off_curve(i, q) / size, (min(others) if others else float("inf")) / size])
+        if match is not None:     # history rebuild: the edge that CAN be filleted nearest the point
+            # by the edges' curves, not their middles: an earlier step that lengthens or shortens
+            # an edge moves its middle, not the edge (Blend Files/fillet change issue .blend)
+            i, d1, d2 = match.nearest(np.array(m, float))
+            job.setdefault("_pick_far", []).append([d1 / size, d2 / size])
         else:
             i = int(np.argmin(d))
         if d[i] > tol and not job.get("loose"):
