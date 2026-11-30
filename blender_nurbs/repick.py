@@ -135,8 +135,12 @@ def resolve(temp, e):
             if not ds:
                 out.append((None, np.inf, np.inf))
                 continue
-            # the edge the rebuild takes: an edge fillet the nearest middle (worker), others the nearest edge
-            i = min(pool, key=lambda k: float(np.linalg.norm(mids[k] - q))) if mids else min(ds, key=ds.get)
+            # the edge the rebuild takes: the nearest edge; equally near ones (where they meet) an
+            # edge fillet's worker takes by the nearer middle (worker._EdgeMatch)
+            i = min(ds, key=ds.get)
+            if mids:
+                near = [k for k, v in ds.items() if v <= ds[i] + 1e-5 * size]
+                i = min(near, key=lambda k: float(np.linalg.norm(mids[k] - q)))
             rest = [v for k, v in ds.items() if k != i]
             out.append((i, ds[i] / size, (min(rest) if rest else np.inf) / size))
         return out
