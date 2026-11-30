@@ -877,8 +877,9 @@ before its Subdivision Surface modifier), with **one face per cage face**.
   all its faces, so G1 and G2 hold there by construction) and held, and the solve does only the rest: one step fewer
   and a smaller system, about a third faster (the jack 3.3 s instead of 5.1 s with the Windows / Linux solver, 0.53 s
   instead of 0.78 s on Apple Silicon). Still exactly G2. How close it stays depends on the cage: the jack and the
-  boot come out closer to the SubD (0.09 % and 0.05 %), a plain cube and a cylinder with 8-edge poles about 1.5 to
-  2 times as far as without it. Cages with triangles or n-gons ignore it.
+  boot come out closer to the SubD (0.09 % and 0.05 %), a plain cube about twice as far as without it (0.10 %
+  instead of 0.05 %). Cages with triangles or n-gons ignore it (they convert with T-junctions): a cylinder with
+  n-gon caps comes out the same with or without Fast.
 * **Local Re-solve** (on by default): converting the same SubD again after moving some cage vertices solves
   again only the faces whose surface moved, one layer of faces around them and every face around a star point they
   touch; all other faces keep their CVs from the last conversion, and every join stays exact. On a 152-face jack
