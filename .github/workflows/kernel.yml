@@ -2,17 +2,11 @@ name: Build Windows Kernel (Python 3.11)
 
 on:
   workflow_dispatch:
-    inputs:
-      rebuild_kernel:
-        description: "Build the kernel from scratch (ignore the cached build)"
-        type: boolean
-        default: true
 
 env:
   USD_BREP_COMMIT: 3fd5b9548d19aa8c12c29bc9637a96d42a06f8a5
   PYBIND11_VERSION: "2.13.6"
   EIGEN_VERSION: "3.4.0"
-  KERNEL_CACHE: "py311-1"
 
 jobs:
   build-windows:
@@ -27,12 +21,15 @@ jobs:
       - name: Sources
         shell: bash
         run: |
-          git init -q third_party/usd-brep
-          git -C third_party/usd-brep remote add origin https://github.com
-          git -C third_party/usd-brep fetch -q --depth 1 origin "$USD_BREP_COMMIT"
-          git -C third_party/usd-brep checkout -q FETCH_HEAD
-          python -m pip install --target third_party/pybind11_pkg "pybind11==$PYBIND11_VERSION"
-          git clone -q --depth 1 --branch "$EIGEN_VERSION" https://gitlab.com third_party/eigen
+          set -e
+          mkdir -p third_party
+          curl -sSfL "https://github.com{USD_BREP_COMMIT}.zip" -o usd-brep.zip
+          unzip -q usd-brep.zip
+          mv "usd-brep-${USD_BREP_COMMIT}" third_party/usd-brep
+          python -m pip install --target third_party/pybind11_pkg "pybind11==${PYBIND11_VERSION}"
+          curl -sSfL "https://gitlab.com{EIGEN_VERSION}/eigen-${EIGEN_VERSION}.zip" -o eigen.zip
+          unzip -q eigen.zip
+          mv "eigen-${EIGEN_VERSION}" third_party/eigen
       - name: Build (x64, Python 3.11)
         shell: bash
         run: |
