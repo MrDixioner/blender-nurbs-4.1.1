@@ -12,14 +12,7 @@ jobs:
   build-windows:
     runs-on: windows-2022
     steps:
-      - name: Download Repo
-        shell: bash
-        run: |
-          set -e
-          curl -sSfL "https://github.com" -o repo.zip
-          unzip -q repo.zip
-          mv blender-nurbs-4.1.1-main/* .
-          mv blender-nurbs-4.1.1-main/.* . 2>/dev/null || true
+      - uses: actions/checkout@v4
       - id: py
         uses: actions/setup-python@v5
         with:
@@ -30,11 +23,13 @@ jobs:
         run: |
           set -e
           mkdir -p third_party
-          curl -sSfL "https://github.com{USD_BREP_COMMIT}.zip" -o usd-brep.zip
+          GH="github.com"
+          GL="gitlab.com"
+          curl -sSfL "https://${GH}/NVIDIA-Omniverse/usd-brep/archive/${USD_BREP_COMMIT}.zip" -o usd-brep.zip
           unzip -q usd-brep.zip
           mv "usd-brep-${USD_BREP_COMMIT}" third_party/usd-brep
           python -m pip install --target third_party/pybind11_pkg "pybind11==${PYBIND11_VERSION}"
-          curl -sSfL "https://gitlab.com{EIGEN_VERSION}/eigen-${EIGEN_VERSION}.zip" -o eigen.zip
+          curl -sSfL "https://${GL}/libeigen/eigen/-/archive/${EIGEN_VERSION}/eigen-${EIGEN_VERSION}.zip" -o eigen.zip
           unzip -q eigen.zip
           mv "eigen-${EIGEN_VERSION}" third_party/eigen
       - name: Build (x64, Python 3.11)
