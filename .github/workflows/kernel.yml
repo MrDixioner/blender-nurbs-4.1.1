@@ -12,7 +12,14 @@ jobs:
   build-windows:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - name: Download Repo
+        shell: bash
+        run: |
+          set -e
+          curl -sSfL "https://github.com" -o repo.zip
+          unzip -q repo.zip
+          mv blender-nurbs-4.1.1-main/* .
+          mv blender-nurbs-4.1.1-main/.* . 2>/dev/null || true
       - id: py
         uses: actions/setup-python@v5
         with:
