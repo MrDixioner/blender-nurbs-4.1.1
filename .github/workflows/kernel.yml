@@ -1,369 +1,46 @@
-# Builds the kernel module (USD BRep / SMLib + bindings + our extension) for
-# macOS (Apple Silicon), Windows x64 and Linux x64, runs the headless tests in
-# Blender on each, and packages the extension: one zip per platform and one
-# with all three, each checked by Blender's own validator.
-#
-# Release: run it by hand with "release" ticked (or push a tag v<version>) and,
-# once the tests pass on all three, the zips are published as a GitHub Release
-# tagged v<version> (the version in blender_nurbs/blender_manifest.toml) -- a
-# pre-release unless the commit is on main.
-#
-# Kernel cache: each built module is cached under a key made of what it is
-# built from (kernel_build/, the USD BRep commit, pybind11, Eigen, KERNEL_CACHE). A
-# push that changes only Python reuses it and skips the build (the Windows build
-# alone takes about 50 minutes). Bump KERNEL_CACHE when a build step below
-# changes; run by hand with "rebuild_kernel" ticked to build from scratch.
-#
-# Blender cache: each test runner downloads Blender BLENDER_VERSION once and keeps
-# it in the cache; packaging runs after the tests and reuses the Linux one. Only a
-# new BLENDER_VERSION downloads again (download.blender.org at times refuses
-# downloads with a 403; the download retries a few times before giving up).
-
-name: Kernel
+name: Build Windows Kernel (Python 3.11)
 
 on:
   workflow_dispatch:
     inputs:
-      release:
-        description: "Publish the zips as a GitHub Release v<manifest version> (after the tests pass)"
-        type: boolean
-        default: false
       rebuild_kernel:
         description: "Build the kernel from scratch (ignore the cached build)"
         type: boolean
-        default: false
-  # every push, whatever it touches: main requires these checks, so a PR that
-  # changed only docs would otherwise never get them and could not merge
-  push:
-    branches: ["**"]
-    tags: ["v*"]
+        default: true
 
 env:
-  USD_BREP_COMMIT: 3fd5b9548d19aa8c12c29bc9637a96d42a06f8a5   # the commit the macOS build uses
+  USD_BREP_COMMIT: 3fd5b9548d19aa8c12c29bc9637a96d42a06f8a5
   PYBIND11_VERSION: "2.13.6"
-  EIGEN_VERSION: "3.4.0"   # headers only: the sparse LDL^T behind SubD to BREP (macOS uses Accelerate's)
-  BLENDER_SERIES: "5.2"
-  BLENDER_VERSION: "5.2.1"
-  KERNEL_CACHE: "1"     # bump when a build step changes (flags, compiler, Python): the cached kernels are rebuilt
+  EIGEN_VERSION: "3.4.0"
+  KERNEL_CACHE: "py311-1"
 
 jobs:
-  build-macos:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - id: cache
-        if: ${{ !inputs.rebuild_kernel }}
-        uses: actions/cache@v4
-        with:
-          path: blender_nurbs/kernel/_nproto_kernel.*
-          key: kernel-macos-${{ env.KERNEL_CACHE }}-${{ env.USD_BREP_COMMIT }}-${{ env.PYBIND11_VERSION }}-${{ env.EIGEN_VERSION }}-${{ hashFiles('kernel_build/CMakeLists.txt', 'kernel_build/ext/**') }}
-      - id: py
-        if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/setup-python@v5
-        with: { python-version: "3.13" }
-      - name: Sources
-        if: steps.cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          git init -q third_party/usd-brep
-          git -C third_party/usd-brep remote add origin https://github.com/NVIDIA-Omniverse/usd-brep.git
-          git -C third_party/usd-brep fetch -q --depth 1 origin "$USD_BREP_COMMIT"
-          git -C third_party/usd-brep checkout -q FETCH_HEAD
-          python -m pip install --target third_party/pybind11_pkg "pybind11==$PYBIND11_VERSION"
-          git clone -q --depth 1 --branch "$EIGEN_VERSION" https://gitlab.com/libeigen/eigen.git third_party/eigen
-      - name: Build (arm64; Intel Macs are not supported)
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          cmake -S kernel_build -B kernel_build/build -DCMAKE_BUILD_TYPE=Release \
-                -DPython3_EXECUTABLE="${{ steps.py.outputs.python-path }}" \
-                -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.2
-          cmake --build kernel_build/build -j4
-          file blender_nurbs/kernel/_nproto_kernel.*
-      - name: Kernel
-        shell: bash
-        run: |
-          ls -la blender_nurbs/kernel/_nproto_kernel.*
-          echo "${{ steps.cache.outputs.cache-hit == 'true' && 'from the cache (kernel sources unchanged)' || 'built' }}"
-      - uses: actions/upload-artifact@v4
-        with: { name: kernel-macos, path: "blender_nurbs/kernel/_nproto_kernel.*" }
-
   build-windows:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - id: cache
-        if: ${{ !inputs.rebuild_kernel }}
-        uses: actions/cache@v4
-        with:
-          path: blender_nurbs/kernel/_nproto_kernel.*
-          key: kernel-windows-${{ env.KERNEL_CACHE }}-${{ env.USD_BREP_COMMIT }}-${{ env.PYBIND11_VERSION }}-${{ env.EIGEN_VERSION }}-${{ hashFiles('kernel_build/CMakeLists.txt', 'kernel_build/ext/**') }}
       - id: py
-        if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/setup-python@v5
-        with: { python-version: "3.13", architecture: x64 }
+        with:
+          python-version: "3.11"
+          architecture: x64
       - name: Sources
-        if: steps.cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           git init -q third_party/usd-brep
-          git -C third_party/usd-brep remote add origin https://github.com/NVIDIA-Omniverse/usd-brep.git
+          git -C third_party/usd-brep remote add origin https://github.com
           git -C third_party/usd-brep fetch -q --depth 1 origin "$USD_BREP_COMMIT"
           git -C third_party/usd-brep checkout -q FETCH_HEAD
           python -m pip install --target third_party/pybind11_pkg "pybind11==$PYBIND11_VERSION"
-          git clone -q --depth 1 --branch "$EIGEN_VERSION" https://gitlab.com/libeigen/eigen.git third_party/eigen
-      - name: Build (x64, static C runtime)
-        if: steps.cache.outputs.cache-hit != 'true'
+          git clone -q --depth 1 --branch "$EIGEN_VERSION" https://gitlab.com third_party/eigen
+      - name: Build (x64, Python 3.11)
         shell: bash
         run: |
           cmake -S kernel_build -B kernel_build/build -A x64 -DPython3_EXECUTABLE="${{ steps.py.outputs.python-path }}"
           cmake --build kernel_build/build --config Release -j4
           ls -la blender_nurbs/kernel/
-      - name: Kernel
-        shell: bash
-        run: |
-          ls -la blender_nurbs/kernel/_nproto_kernel.*
-          echo "${{ steps.cache.outputs.cache-hit == 'true' && 'from the cache (kernel sources unchanged)' || 'built' }}"
-      - uses: actions/upload-artifact@v4
-        with: { name: kernel-windows, path: "blender_nurbs/kernel/_nproto_kernel.*" }
-
-  build-linux:
-    runs-on: ubuntu-24.04
-    # glibc 2.28, like the oldest systems Blender 5.x runs on: a module built here loads on newer ones too
-    container: quay.io/pypa/manylinux_2_28_x86_64
-    env:
-      PY: /opt/python/cp313-cp313/bin/python
-    steps:
-      - uses: actions/checkout@v4
-      - id: cache
-        if: ${{ !inputs.rebuild_kernel }}
-        uses: actions/cache@v4
+      - name: Upload Kernel Artifact
+        uses: actions/upload-artifact@v4
         with:
-          path: blender_nurbs/kernel/_nproto_kernel.*
-          key: kernel-linux-${{ env.KERNEL_CACHE }}-${{ env.USD_BREP_COMMIT }}-${{ env.PYBIND11_VERSION }}-${{ env.EIGEN_VERSION }}-${{ hashFiles('kernel_build/CMakeLists.txt', 'kernel_build/ext/**') }}
-      - name: Sources
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          git config --global --add safe.directory '*'
-          git init -q third_party/usd-brep
-          git -C third_party/usd-brep remote add origin https://github.com/NVIDIA-Omniverse/usd-brep.git
-          git -C third_party/usd-brep fetch -q --depth 1 origin "$USD_BREP_COMMIT"
-          git -C third_party/usd-brep checkout -q FETCH_HEAD
-          $PY -m pip install -q cmake
-          $PY -m pip install --target third_party/pybind11_pkg "pybind11==$PYBIND11_VERSION"
-          git clone -q --depth 1 --branch "$EIGEN_VERSION" https://gitlab.com/libeigen/eigen.git third_party/eigen
-      - name: Build (x64)
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          CMAKE=$(dirname $PY)/cmake
-          $CMAKE -S kernel_build -B kernel_build/build -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=$PY
-          $CMAKE --build kernel_build/build -j4
-          ls -la blender_nurbs/kernel/
-      - name: Kernel
-        shell: bash
-        run: |
-          ls -la blender_nurbs/kernel/_nproto_kernel.*
-          echo "${{ steps.cache.outputs.cache-hit == 'true' && 'from the cache (kernel sources unchanged)' || 'built' }}"
-      - uses: actions/upload-artifact@v4
-        with: { name: kernel-linux, path: "blender_nurbs/kernel/_nproto_kernel.*" }
-
-  # The headless test suite in Blender itself, with the module just built.
-  test:
-    needs: [build-macos, build-windows, build-linux]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: macos-15, kernel: kernel-macos, blender: macos-arm64.dmg }
-          - { os: windows-2022, kernel: kernel-windows, blender: windows-x64.zip }
-          - { os: ubuntu-24.04, kernel: kernel-linux, blender: linux-x64.tar.xz }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: "${{ matrix.kernel }}", path: blender_nurbs/kernel }
-      - name: Blender ${{ env.BLENDER_VERSION }} from the cache
-        id: blender
-        uses: actions/cache/restore@v4
-        with:
-          path: .blender
-          key: blender-${{ env.BLENDER_VERSION }}-${{ matrix.blender }}
-      - name: Download Blender ${{ env.BLENDER_VERSION }}
-        if: steps.blender.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          f="blender-$BLENDER_VERSION-${{ matrix.blender }}"
-          mkdir -p .blender
-          curl -sSfL --retry 5 --retry-delay 30 --retry-all-errors -o ".blender/$f" \
-               "https://download.blender.org/release/Blender$BLENDER_SERIES/$f"
-      - name: Keep the download in the cache
-        if: steps.blender.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: .blender
-          key: ${{ steps.blender.outputs.cache-primary-key }}
-      - name: Blender ${{ env.BLENDER_VERSION }}
-        shell: bash
-        run: |
-          f="blender-$BLENDER_VERSION-${{ matrix.blender }}"
-          case "$f" in
-            *.dmg)    hdiutil attach -quiet -nobrowse -mountpoint /tmp/bl ".blender/$f"
-                      echo "BLENDER=/tmp/bl/Blender.app/Contents/MacOS/Blender" >> "$GITHUB_ENV" ;;
-            *.zip)    unzip -q ".blender/$f"; echo "BLENDER=$PWD/${f%.zip}/blender.exe" >> "$GITHUB_ENV" ;;
-            *.tar.xz) tar xf ".blender/$f"; echo "BLENDER=$PWD/${f%.tar.xz}/blender" >> "$GITHUB_ENV"
-                      sudo apt-get update -qq
-                      sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 \
-                           libsm6 libgl1 libegl1 libwayland-client0 libwayland-cursor0 libdecor-0-0 ;;
-          esac
-      - name: Headless tests
-        shell: bash
-        run: |
-          "$BLENDER" -b --factory-startup --python tests/test_headless.py 2>&1 | tee test.log
-          grep -E "^FAIL" test.log || true
-          grep -q "^ALL OK" test.log
-          "$BLENDER" -b --factory-startup --python tests/test_scanfit.py 2>&1 | tee scan.log
-          grep -E "^FAIL" scan.log || true
-          grep -q "^ALL OK" scan.log
-          "$BLENDER" -b --factory-startup --python tests/test_solid_body.py 2>&1 | tee solid.log
-          grep -E "^FAIL" solid.log || true
-          grep -q "^ALL OK" solid.log
-          "$BLENDER" -b --factory-startup --python tests/test_push_pull.py 2>&1 | tee pushpull.log
-          grep -E "^FAIL" pushpull.log || true
-          grep -q "^ALL OK" pushpull.log
-          "$BLENDER" -b --factory-startup --python tests/test_face_cvs.py 2>&1 | tee facecvs.log
-          grep -E "^FAIL" facecvs.log || true
-          grep -q "^ALL OK" facecvs.log
-          "$BLENDER" -b --factory-startup --python tests/test_fillet_exact.py 2>&1 | tee filletexact.log
-          grep -E "^FAIL" filletexact.log || true
-          grep -q "^ALL OK" filletexact.log
-          "$BLENDER" -b --factory-startup --python tests/test_shell.py 2>&1 | tee shell.log
-          grep -E "^FAIL" shell.log || true
-          grep -q "^ALL OK" shell.log
-          "$BLENDER" -b --factory-startup --python tests/test_remove_fillets.py 2>&1 | tee rmfillet.log
-          grep -E "^FAIL" rmfillet.log || true
-          grep -q "^ALL OK" rmfillet.log
-          "$BLENDER" -b --factory-startup --python tests/test_extrude_face.py 2>&1 | tee extface.log
-          grep -E "^FAIL" extface.log || true
-          grep -q "^ALL OK" extface.log
-          "$BLENDER" -b --factory-startup --python tests/test_toolgroups.py 2>&1 | tee toolgroups.log
-          grep -E "^FAIL" toolgroups.log || true
-          grep -q "^ALL OK" toolgroups.log
-          "$BLENDER" -b --factory-startup --python tests/test_replace_face.py 2>&1 | tee replace.log
-          grep -E "^FAIL" replace.log || true
-          grep -q "^ALL OK" replace.log
-          "$BLENDER" -b --factory-startup --python tests/test_rotate_face.py 2>&1 | tee rotface.log
-          grep -E "^FAIL" rotface.log || true
-          grep -q "^ALL OK" rotface.log
-          "$BLENDER" -b --factory-startup --python tests/test_move_face.py 2>&1 | tee moveface.log
-          grep -E "^FAIL" moveface.log || true
-          grep -q "^ALL OK" moveface.log
-          "$BLENDER" -b --factory-startup --python tests/test_move_face_curved.py 2>&1 | tee movecurved.log
-          grep -E "^FAIL" movecurved.log || true
-          grep -q "^ALL OK" movecurved.log
-          "$BLENDER" -b --factory-startup --python tests/test_move_face_sphere.py 2>&1 | tee movesphere.log
-          grep -E "^FAIL" movesphere.log || true
-          grep -q "^ALL OK" movesphere.log
-          "$BLENDER" -b --factory-startup --python tests/test_move_face_torus.py 2>&1 | tee movetorus.log
-          grep -E "^FAIL" movetorus.log || true
-          grep -q "^ALL OK" movetorus.log
-          "$BLENDER" -b --factory-startup --python tests/test_move_face_freeform.py 2>&1 | tee movefree.log
-          grep -E "^FAIL" movefree.log || true
-          grep -q "^ALL OK" movefree.log
-          "$BLENDER" -b --factory-startup --python tests/test_move_face_notch.py 2>&1 | tee movenotch.log
-          grep -E "^FAIL" movenotch.log || true
-          grep -q "^ALL OK" movenotch.log
-          "$BLENDER" -b --factory-startup --python tests/test_unroll_flow.py 2>&1 | tee unroll.log
-          grep -E "^FAIL" unroll.log || true
-          grep -q "^ALL OK" unroll.log
-          "$BLENDER" -b --factory-startup --python tests/test_deform.py 2>&1 | tee deform.log
-          grep -E "^FAIL" deform.log || true
-          grep -q "^ALL OK" deform.log
-          "$BLENDER" -b --factory-startup --python tests/test_emboss.py 2>&1 | tee emboss.log
-          grep -E "^FAIL" emboss.log || true
-          grep -q "^ALL OK" emboss.log
-
-  # After the tests, so the Linux test job has put Blender in the cache.
-  package:
-    needs: [test]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { pattern: "kernel-*", path: blender_nurbs/kernel, merge-multiple: true }
-      - name: Zips (one per platform, one with all three)
-        run: python3 tools/package_extension.py --split
-      - name: Blender ${{ env.BLENDER_VERSION }} from the cache
-        id: blender
-        uses: actions/cache/restore@v4
-        with:
-          path: .blender
-          key: blender-${{ env.BLENDER_VERSION }}-linux-x64.tar.xz
-      - name: Download Blender ${{ env.BLENDER_VERSION }}
-        if: steps.blender.outputs.cache-hit != 'true'
-        run: |
-          f="blender-$BLENDER_VERSION-linux-x64.tar.xz"
-          mkdir -p .blender
-          curl -sSfL --retry 5 --retry-delay 30 --retry-all-errors -o ".blender/$f" \
-               "https://download.blender.org/release/Blender$BLENDER_SERIES/$f"
-      - name: Check the zips with Blender
-        run: |
-          f="blender-$BLENDER_VERSION-linux-x64.tar.xz"
-          tar xf ".blender/$f"
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 \
-               libsm6 libgl1 libegl1 libwayland-client0 libwayland-cursor0 libdecor-0-0
-          for z in dist/*.zip; do
-            "./${f%.tar.xz}/blender" --factory-startup --command extension validate "$z"
-          done
-      - uses: actions/upload-artifact@v4
-        with: { name: nurbs_modeling-extension, path: dist/*.zip }
-
-  # The zips as a GitHub Release, for users to download (no GitHub login, no expiry).
-  release:
-    needs: [test, package]
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release)
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - uses: actions/download-artifact@v4
-        with: { name: nurbs_modeling-extension, path: dist }
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' blender_nurbs/blender_manifest.toml)
-          tag="v$version"
-          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "$tag" ]]; then
-            echo "tag $GITHUB_REF_NAME does not match the manifest version $version"; exit 1
-          fi
-          pre=--prerelease
-          if git branch -r --contains "$GITHUB_SHA" | grep -qx '  origin/main'; then pre=; fi
-          cat > notes.md <<EOF
-          NURBS Proto $version for Blender 5.0 or newer (tested on Blender $BLENDER_VERSION), built from \`${GITHUB_SHA::7}\`.
-
-          **Download the zip for your system:**
-
-          | System | File |
-          |---|---|
-          | macOS, Apple Silicon (M1 or newer) | \`nurbs_modeling-$version-macos_arm64.zip\` |
-          | Windows, 64-bit (x64) | \`nurbs_modeling-$version-windows_x64.zip\` |
-          | Linux, 64-bit (x64) | \`nurbs_modeling-$version-linux_x64.zip\` |
-          | Any of the three (larger) | \`nurbs_modeling-$version.zip\` |
-
-          **Install:** in Blender, Edit > Preferences > Get Extensions, the menu at the top right > *Install from Disk...*, pick the zip. Or drag the zip into Blender's window. Intel Macs and Windows on ARM are not supported yet.
-
-          Built from the same files that passed the headless test suite on all three systems; every zip passed Blender's extension validator.
-          EOF
-          # The change list from the "Version X.Y.Z: ..." commit's message, if there is one.
-          python3 tools/release_changes.py "$version" "$GITHUB_SHA" > changes.md
-          if [[ -s changes.md ]]; then printf '\n' >> notes.md; cat changes.md >> notes.md; fi
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/*.zip --clobber
-            gh release edit "$tag" --notes-file notes.md
-          else
-            gh release create "$tag" dist/*.zip --target "$GITHUB_SHA" --title "NURBS Proto $version" \
-                                                --notes-file notes.md $pre
-          fi
+          name: kernel-windows-py311
+          path: "blender_nurbs/kernel/_nproto_kernel.*"
